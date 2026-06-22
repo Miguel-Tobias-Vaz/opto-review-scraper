@@ -1,0 +1,83 @@
+name: Scraper agendado
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      store:
+        description: Loja
+        type: choice
+        options:
+          - kabum
+          - pichau
+          - terabyte
+        default: kabum
+      limit:
+        description: Produtos por categoria
+        type: string
+        default: "2"
+      category:
+        description: Categorias (vazio = todas)
+        type: string
+        default: ""
+
+concurrency:
+  group: scraper-${{ github.workflow }}-${{ github.event.inputs.store || 'kabum' }}
+  cancel-in-progress: true
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    env:
+      SCRAPER_CI: "1"
+      SCRAPER_HEADLESS: "1"
+      SCRAPER_PAGE_TIMEOUT_MS: "120000"
+      API_URL: ${{ secrets.SCRAPER_API_URL }}
+      SCRAPER_API_KEY: ${{ secrets.SCRAPER_API_KEY }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          playwright install chromium --with-deps
+
+      - name: Executar scraper
+        run: |
+          STORE="${{ github.event.inputs.store || 'kabum' }}"
+          LIMIT="${{ github.event.inputs.limit || '2' }}"
+          CAT="${{ github.event.inputs.category || '' }}"
+          CMD=(python -m scraper --store "$STORE" --mode complete --limit "$LIMIT" --fresh)
+          if [ -n "$CAT" ]; then
+            CMD+=(--category "$CAT")
+          fi
+          "${CMD[@]}"
+
+      - name: Publicar JSON
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: produtos-${{ github.event.inputs.store || 'kabum' }}-${{ github.run_number }}
+          path: scraper/data/produtos_*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Publicar log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-${{ github.run_number }}
+          path: scraper/logs/scraper_*.log
+          if-no-files-found: ignore
+          retention-days: 7

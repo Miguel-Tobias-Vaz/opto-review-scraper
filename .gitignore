@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Ambiente
+.env
+.env.*
+!.env.example
+!scraper/.env.example
+!scraper/.env.ci.example
+
+# Saida local
+scraper/data/produtos_*.json
+scraper/data/checkpoints/*.json
+scraper/logs/*.log
+scraper/logs/debug/
+
+# Playwright / Chromium
+scraper/browser_profile_*/
+
+# IDE
+.idea/
+.vscode/
+*.swp

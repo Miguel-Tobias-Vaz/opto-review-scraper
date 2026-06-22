@@ -1,0 +1,235 @@
+import logging
+import os
+import re
+import time
+import random
+from datetime import datetime
+from pathlib import Path
+
+from scraper.config.settings import PAGE_TIMEOUT, BLOCK_COOLDOWN_MIN, BLOCK_COOLDOWN_MAX
+
+# Sempre relativo à pasta do projeto scraper (independe do cwd)
+_DEBUG_DIR = Path(__file__).resolve().parent.parent / "logs" / "debug"
+
+def _safe_filename(text: str) -> str:
+    text = re.sub(r"[^\w\-_.]+", "_", text.strip().lower())
+    return text[:120] if len(text) > 120 else text
+
+
+def _ensure_dir(path: str):
+    if path and not os.path.exists(path):
+        os.makedirs(path, exist_ok=True)
+
+
+def _dump_debug(page, tag: str):
+    _ensure_dir(str(_DEBUG_DIR))
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    base = str(_DEBUG_DIR / f"{ts}__{_safe_filename(tag)}")
+
+    try:
+        page.screenshot(path=f"{base}.png", full_page=True)
+    except Exception as e:
+        logging.warning(f"Falha ao salvar screenshot: {e}")
+
+    try:
+        html = page.content()
+        with open(f"{base}.html", "w", encoding="utf-8") as f:
+            f.write(html)
+    except Exception as e:
+        logging.warning(f"Falha ao salvar HTML: {e}")
+
+
+def _looks_blocked(page) -> bool:
+    try:
+        url = (page.url or "").lower()
+        if any(x in url for x in ["captcha", "challenge", "blocked", "access-denied", "cloudflare"]):
+            return True
+    except Exception:
+        pass
+
+    try:
+        html = (page.content() or "").lower()
+        # Evita falsos positivos: scripts/analytics costumam conter "challenge" ou "cloudflare".
+        markers = [
+            "challenges.cloudflare.com",
+            "cf-browser-verification",
+            "checking your browser before accessing",
+            "just a moment...",
+            "ddos protection by cloudflare",
+            "verifique se você é humano",
+            "verify you are human",
+            "access denied",
+            "temporarily blocked",
+            "error 1020",
+            "attention required! | cloudflare",
+        ]
+        if any(m in html for m in markers):
+            return True
+    except Exception:
+        pass
+
+    return False
+
+
+def _cooldown():
+    s = random.uniform(BLOCK_COOLDOWN_MIN, BLOCK_COOLDOWN_MAX)
+    logging.warning(f"Bloqueio detectado: cooldown de {s:.1f}s.")
+    time.sleep(s)
+
+
+def open_page(page, url: str, tag: str = ""):
+    try:
+        tag = tag or url
+        logging.info(f"Abrindo página: {url}")
+
+        page.goto(url, timeout=PAGE_TIMEOUT, wait_until="domcontentloaded")
+        page.wait_for_load_state("networkidle", timeout=PAGE_TIMEOUT)
+
+        logging.info(f"URL final: {page.url}")
+
+        time.sleep(random.uniform(0.8, 2.2))
+
+        if _looks_blocked(page):
+            logging.warning("Possível bloqueio/captcha detectado. Salvando debug (HTML + screenshot).")
+            _dump_debug(page, f"blocked__{tag}")
+            _cooldown()
+
+    except Exception as e:
+        logging.error(f"Erro ao abrir página {url}: {e}")
+        try:
+            _dump_debug(page, f"open_error__{tag}")
+        except Exception:
+            pass
+
+
+def scroll_page(page):
+    try:
+        steps = random.randint(3, 6)
+        for _ in range(steps):
+            page.mouse.wheel(0, random.randint(600, 1100))
+            time.sleep(random.uniform(0.25, 0.6))
+    except Exception as e:
+        logging.warning(f"Erro ao fazer scroll: {e}")
+
+
+def _build_next_url(current_url: str, next_page_number: int) -> str:
+    if "?" not in current_url:
+        return f"{current_url}?page={next_page_number}"
+
+    if "page=" in current_url:
+        return re.sub(r"page=\d+", f"page={next_page_number}", current_url)
+    if "pagina=" in current_url:
+        return re.sub(r"pagina=\d+", f"pagina={next_page_number}", current_url)
+    if "p=" in current_url:
+        return re.sub(r"p=\d+", f"p={next_page_number}", current_url)
+
+    return current_url + f"&page={next_page_number}"
+
+
+def next_page(page, store_module=None, current_page_no: int = 1) -> bool:
+    """
+    Paginação robusta:
+    - Kabum: nextLink
+    - Pichau: button[aria-label='Go to next page']
+    - fallback: rel=next / textos / URL
+    """
+    try:
+        next_selector = None
+        if store_module:
+            next_selector = store_module.PRODUCT_SELECTORS.get("next_page")
+
+        # 1) seletor da loja
+        if next_selector:
+            el = page.query_selector(next_selector)
+            if el:
+                try:
+                    disabled = el.get_attribute("disabled")
+                    aria_disabled = el.get_attribute("aria-disabled")
+
+                    if disabled is not None or (aria_disabled and aria_disabled.lower() == "true"):
+                        return False
+
+                    logging.info("Indo para próxima página (click)")
+                    el.scroll_into_view_if_needed()
+                    time.sleep(random.uniform(0.3, 0.9))
+                    el.click(timeout=7000)
+
+                    page.wait_for_load_state("networkidle", timeout=PAGE_TIMEOUT)
+                    logging.info(f"URL final (next): {page.url}")
+
+                    time.sleep(random.uniform(1.0, 2.5))
+
+                    if _looks_blocked(page):
+                        logging.warning("Bloqueio após next_page. Salvando debug e cooldown.")
+                        _dump_debug(page, "blocked__next_page")
+                        _cooldown()
+
+                    return True
+                except Exception:
+                    pass
+
+        # 2) fallback por seletores comuns
+        for sel in [
+            "a[rel='next']",
+            "a.nextLink[rel='next']",
+            "ul.pagination a.nextLink",
+            "button[aria-label='Go to next page']",
+            "button[aria-label*='next page']",
+            "button[aria-label*='next']",
+            "a:has-text('Próxima')",
+            "button:has-text('Próxima')",
+            "a:has-text('Next')",
+            "button:has-text('Next')",
+        ]:
+            el = page.query_selector(sel)
+            if el:
+                try:
+                    disabled = el.get_attribute("disabled")
+                    aria_disabled = el.get_attribute("aria-disabled")
+
+                    if disabled is not None or (aria_disabled and aria_disabled.lower() == "true"):
+                        continue
+
+                    logging.info("Indo para próxima página (fallback click)")
+                    el.scroll_into_view_if_needed()
+                    time.sleep(random.uniform(0.3, 0.9))
+                    el.click(timeout=7000)
+
+                    page.wait_for_load_state("networkidle", timeout=PAGE_TIMEOUT)
+                    logging.info(f"URL final (next): {page.url}")
+
+                    time.sleep(random.uniform(1.0, 2.5))
+
+                    if _looks_blocked(page):
+                        logging.warning("Bloqueio após next_page. Salvando debug e cooldown.")
+                        _dump_debug(page, "blocked__next_page")
+                        _cooldown()
+
+                    return True
+                except Exception:
+                    continue
+
+        # 3) fallback por URL
+        next_no = current_page_no + 1
+        next_url = _build_next_url(page.url, next_no)
+
+        if next_url != page.url:
+            logging.info(f"Indo para próxima página (url): {next_url}")
+            page.goto(next_url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT)
+            page.wait_for_load_state("networkidle", timeout=PAGE_TIMEOUT)
+            logging.info(f"URL final (next): {page.url}")
+
+            time.sleep(random.uniform(1.0, 2.5))
+
+            if _looks_blocked(page):
+                logging.warning("Bloqueio após next_page (url). Salvando debug e cooldown.")
+                _dump_debug(page, "blocked__next_page_url")
+                _cooldown()
+
+            return True
+
+        return False
+
+    except Exception as e:
+        logging.warning(f"Erro ao navegar para próxima página: {e}")
+        return False

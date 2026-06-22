@@ -1,0 +1,618 @@
+import logging
+import re
+from typing import Optional
+from urllib.parse import urlparse, urljoin
+
+from scraper.extractors.product_record import is_valid_product_link
+from scraper.utils.helpers import normalize_name, clean_price
+from scraper.utils.normalizer import _strip_parcelamento_do_texto
+
+# Variações comuns em listagens (Terabyte/Kabum)
+PRICE_RE = re.compile(r"R\$\s*[\d\.]+,\d{2}|R\$[\d\.]+,\d{2}")
+
+# "De" costuma ser até ~15× o à vista; acima disso costuma ser lixo do DOM (outro card, frete, etc.)
+_MAX_DE_VS_POR_RATIO = 15.0
+
+
+def _coerce_listing_prices_sane(preco, preco_sem_desconto):
+    """
+    Descarta preço antigo incoerente com o atual na vitrine.
+    Evita min/max em texto do card pegando R$ de vizinhos (ex.: Kabum).
+    """
+    if preco is None or preco_sem_desconto is None:
+        return preco, preco_sem_desconto
+    if preco_sem_desconto <= preco:
+        return preco, None
+    if preco_sem_desconto > preco * _MAX_DE_VS_POR_RATIO:
+        return preco, None
+    return preco, preco_sem_desconto
+
+
+def _get_root_domain(url: str) -> str:
+    parts = url.split("/")
+    if len(parts) >= 3:
+        return parts[0] + "//" + parts[2]
+    return url
+
+
+def _safe_text(el):
+    try:
+        if not el:
+            return None
+        return el.inner_text().strip()
+    except Exception:
+        return None
+
+
+def _closest_container(el):
+    """
+    Wrapper do card na listagem (não o próprio <a>).
+    Se devolvermos só o link, o preço fica fora do container (comum na Terabyte) e preco fica null.
+    """
+    try:
+        handle = el.evaluate_handle(
+            """
+            (node) => {
+                if (!node) return null;
+                const li = node.closest && node.closest('li, article');
+                if (li) return li;
+                let current = node.tagName === 'A' ? node.parentElement : node;
+                for (let i = 0; i < 14 && current; i++) {
+                    const t = current.tagName;
+                    if (t && (t === 'ARTICLE' || t === 'LI' || t === 'SECTION')) {
+                        return current;
+                    }
+                    if (t === 'DIV') {
+                        const cls = String(current.className || '').toLowerCase();
+                        if (cls.includes('product') || cls.includes('produto') || cls.includes('item')
+                            || cls.includes('card') || cls.includes('box')) {
+                            return current;
+                        }
+                    }
+                    current = current.parentElement;
+                }
+                current = node.tagName === 'A' ? node.parentElement : node;
+                for (let i = 0; i < 10 && current; i++) {
+                    if (current.tagName && ['ARTICLE', 'LI', 'DIV', 'SECTION'].includes(current.tagName)) {
+                        return current;
+                    }
+                    current = current.parentElement;
+                }
+                return node.parentElement || node;
+            }
+            """
+        )
+        return handle.as_element()
+    except Exception:
+        return None
+
+
+def _extract_prices_from_text(text: str):
+    if not text:
+        return (None, None)
+
+    matches = PRICE_RE.findall(text)
+    if not matches:
+        return (None, None)
+
+    values = [clean_price(m) for m in matches]
+    values = [v for v in values if v is not None]
+
+    if not values:
+        return (None, None)
+
+    lowered = text.lower()
+
+    if ("x de r$" in lowered or "em até" in lowered) and len(values) >= 3:
+        values = values[:-1]
+
+    if len(values) == 1:
+        return (values[0], None)
+
+    return (min(values), max(values))
+
+
+def _terabyte_is_sold_out(container) -> bool:
+    try:
+        sold = container.query_selector("div.tbt_esgotado")
+        if not sold:
+            return False
+        txt = (_safe_text(sold) or "").lower()
+        return "todos vendidos" in txt or "vendidos" in txt
+    except Exception:
+        return False
+
+
+def _is_out_of_stock_by_text(text: str, store_module):
+    if not text:
+        return False
+
+    t = text.lower()
+    keywords = getattr(store_module, "STOCK_KEYWORDS", [])
+
+    for k in keywords:
+        if k in t:
+            return True
+
+    return False
+
+
+def _same_domain(page_url: str, href: str) -> bool:
+    try:
+        page_host = urlparse(page_url).netloc.replace("www.", "")
+        href_host = urlparse(href).netloc.replace("www.", "")
+        return page_host == href_host
+    except Exception:
+        return False
+
+
+def _abs_image_url(page_url: str, src: str) -> Optional[str]:
+    if not src or not str(src).strip():
+        return None
+    src = str(src).strip()
+    if src.startswith("//"):
+        return "https:" + src
+    if src.startswith("http://") or src.startswith("https://"):
+        return src
+    if src.startswith("/"):
+        return urljoin(page_url, src)
+    return urljoin(page_url, "/" + src.lstrip("./"))
+
+
+def _is_placeholder_image_url(url: str) -> bool:
+    if not url:
+        return True
+    lower = url.lower()
+    if lower.startswith("data:"):
+        return True
+    if "placeholder" in lower or "blank.gif" in lower or "1x1" in lower:
+        return True
+    if len(url) < 16:
+        return True
+    return False
+
+
+def _img_src_attrs(img):
+    if not img:
+        return ""
+    return (
+        img.get_attribute("src")
+        or img.get_attribute("data-src")
+        or img.get_attribute("data-lazy-src")
+        or img.get_attribute("data-original")
+        or ""
+    )
+
+
+def _kabum_src_matches_product_pid(src: str, pid: str) -> bool:
+    """
+    O src precisa conter o ID do anúncio Kabum (mesmo de /produto/{id}/).
+    Inclui marketplace Mirakl: .../fotos/sync_mirakl/{id}/... (não confunde com /fotos/{id}/).
+    """
+    if not src or not pid:
+        return False
+    s = src.replace("\\", "/")
+    if f"sync_mirakl/{pid}/" in s:
+        return True
+    if f"/fotos/{pid}/" in s:
+        return True
+    if f"produtos/fotos/{pid}/" in s.lower():
+        return True
+    return False
+
+
+def _kabum_listing_image_url(page_url: str, container, anchor, product_link: str) -> Optional[str]:
+    """Só aceita <img> cujo src traz o ID do produto — evita roubar foto do card vizinho."""
+    m = re.search(r"/produto/(\d+)/", product_link)
+    if not m:
+        return None
+    pid = m.group(1)
+    roots = []
+    try:
+        if anchor:
+            roots.append(anchor)
+    except Exception:
+        pass
+    roots.append(container)
+    for root in roots:
+        if not root:
+            continue
+        try:
+            for img in root.query_selector_all("img[src], img[data-src], img[data-lazy-src]"):
+                src = _img_src_attrs(img)
+                if not src:
+                    continue
+                if not _kabum_src_matches_product_pid(src, pid):
+                    continue
+                u = _abs_image_url(page_url, src)
+                if u and not _is_placeholder_image_url(u):
+                    return u
+        except Exception:
+            continue
+    return None
+
+
+def _pichau_slug_tokens(product_link: str):
+    """
+    Partes do path úteis para casar com o nome do arquivo da imagem no catálogo.
+    Ex.: .../mouse-acer-m117-...-m117-bk -> acer, m117, m117-bk, botoes-preto, ...
+    """
+    if not product_link:
+        return []
+    path = urlparse(product_link).path.strip("/").lower()
+    if not path:
+        return []
+    parts = [p for p in path.split("-") if p]
+    noise = frozenset(
+        {
+            "mouse",
+            "gamer",
+            "sem",
+            "fio",
+            "www",
+            "com",
+            "br",
+            "pichau",
+            "produto",
+            "produtos",
+        }
+    )
+    tokens = []
+    for p in parts:
+        if p in noise:
+            continue
+        if p.isdigit():
+            continue
+        if re.fullmatch(r"\d+dpi", p):
+            continue
+        if len(p) < 2:
+            continue
+        tokens.append(p)
+    for i in range(len(parts) - 1):
+        duo = f"{parts[i]}-{parts[i+1]}"
+        if len(duo) >= 4:
+            tokens.append(duo)
+    # Último segmento costuma ser o SKU (ex.: g220-bk)
+    if parts:
+        tokens.append(parts[-1])
+    # Arquivos às vezes usam SKU sem hífen (m117bk.jpg)
+    extra = []
+    for t in tokens:
+        if "-" in t:
+            extra.append(t.replace("-", ""))
+    tokens.extend(extra)
+    out, seen = [], set()
+    for t in tokens:
+        if t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out
+
+
+def _pichau_score_src_against_tokens(src_lower: str, tokens) -> int:
+    if not src_lower or not tokens:
+        return 0
+    score = 0
+    for t in tokens:
+        if len(t) >= 2 and t in src_lower:
+            score += len(t)
+    return score
+
+
+def _pichau_best_image_in_element(page_url: str, root, product_link: str):
+    """Escolhe o <img> cujo src melhor casa com o slug do produto (evita sempre m617-lit0.jpg)."""
+    tokens = _pichau_slug_tokens(product_link)
+    try:
+        imgs = root.query_selector_all("img[src], img[data-src], img[data-lazy-src], img[data-original]")
+    except Exception:
+        return None
+    best_src = None
+    best_score = -1
+    for img in imgs:
+        src = _img_src_attrs(img)
+        if not src:
+            continue
+        sl = src.lower()
+        sc = _pichau_score_src_against_tokens(sl, tokens)
+        if sc > best_score:
+            best_score = sc
+            best_src = src
+    if best_src and best_score > 0:
+        u = _abs_image_url(page_url, best_src)
+        if u and not _is_placeholder_image_url(u):
+            return u
+    for img in imgs:
+        src = _img_src_attrs(img)
+        u = _abs_image_url(page_url, src or "")
+        if u and not _is_placeholder_image_url(u):
+            return u
+    return None
+
+
+def _extract_listing_image_url(page, container, store_module, anchor=None, product_link: Optional[str] = None):
+    """
+    URL da imagem principal do card (seletores da loja + fallback em <img>).
+
+    Kabum: só aceita img cujo src contém o mesmo ID de /produto/{id}/ (incl. Mirakl sync_mirakl/{id}/).
+    Não usa primeiro img genérico; evita roubar foto do card vizinho e URLs duplicadas erradas.
+
+    Pichau: prioriza img dentro do <article> do card (evita cache genérico do grid).
+    """
+    selectors = getattr(store_module, "PRODUCT_SELECTORS", {}) or {}
+    list_img = selectors.get("list_image")
+    page_url = page.url
+    store_name = getattr(store_module, "STORE_NAME", "").lower()
+
+    # Kabum — só img cujo src contém o ID (incl. Mirakl). Sem fallback genérico (evita duplicata errada).
+    if store_name == "kabum" and product_link:
+        u = _kabum_listing_image_url(page_url, container, anchor, product_link)
+        if u:
+            return u
+        return None
+
+    # Terabyte — mesmo problema: primeiro img do card pode ser de outro SKU
+    if store_name == "terabyte" and product_link:
+        m = re.search(r"/produto/(\d+)/", product_link)
+        if m:
+            pid = m.group(1)
+            try:
+                for img in container.query_selector_all("img[src], img[data-src], img[data-lazy-src]"):
+                    src = _img_src_attrs(img)
+                    if not src:
+                        continue
+                    if pid in src:
+                        u = _abs_image_url(page_url, src)
+                        if u and not _is_placeholder_image_url(u):
+                            return u
+            except Exception:
+                pass
+
+    # Pichau — escolhe img pelo slug do link (vários <img> no card; primeiro costuma ser outro SKU)
+    if store_name == "pichau" and anchor and product_link:
+        try:
+            handle = anchor.evaluate_handle(
+                "el => (el && el.closest) ? el.closest('article') : null"
+            )
+            art = handle.as_element()
+            roots = [art] if art else []
+            if not roots:
+                roots = [container]
+            for root in roots:
+                if not root:
+                    continue
+                u = _pichau_best_image_in_element(page_url, root, product_link)
+                if u:
+                    return u
+        except Exception:
+            pass
+
+    if list_img:
+        for sel in [s.strip() for s in list_img.split(",") if s.strip()]:
+            try:
+                el = container.query_selector(sel)
+                if not el:
+                    continue
+                src = _img_src_attrs(el)
+                u = _abs_image_url(page_url, src or "")
+                if u and not _is_placeholder_image_url(u):
+                    return u
+            except Exception:
+                continue
+
+    try:
+        imgs = container.query_selector_all("img[src], img[data-src], img[data-lazy-src]")
+        for img in imgs:
+            src = _img_src_attrs(img)
+            u = _abs_image_url(page_url, src or "")
+            if u and not _is_placeholder_image_url(u):
+                return u
+    except Exception:
+        pass
+
+    return None
+
+
+def _normalize_href(base: str, href: str, store_module):
+    if not href:
+        return None
+
+    href = href.strip()
+
+    if href.startswith("#") or href.lower().startswith("javascript:") or href.lower().startswith("mailto:"):
+        return None
+
+    if href.startswith("/"):
+        href = base + href
+
+    try:
+        href = store_module.normalize_link(href)
+    except Exception:
+        pass
+
+    return href
+
+
+def _extract_prices_by_store(container, store_module):
+    """Preço principal + preço sem desconto (De), quando existir no card."""
+    store_name = getattr(store_module, "STORE_NAME", "").lower()
+    selectors = getattr(store_module, "PRODUCT_SELECTORS", {}) or {}
+
+    preco = None
+    preco_sem_desconto = None
+
+    try:
+        if store_name in ("kabum", "pichau"):
+            current_el = container.query_selector(selectors.get("list_price"))
+            old_sel = selectors.get("list_old_price")
+            old_el = container.query_selector(old_sel) if old_sel else None
+            if current_el:
+                preco = clean_price(_safe_text(current_el))
+            if old_el:
+                preco_sem_desconto = clean_price(_safe_text(old_el))
+            return preco, preco_sem_desconto
+
+        if store_name == "terabyte" and selectors.get("list_price"):
+            list_sel = selectors.get("list_price")
+            old_sel = selectors.get("list_old_price")
+            for sel in [s.strip() for s in list_sel.split(",") if s.strip()]:
+                el = container.query_selector(sel)
+                if el:
+                    p = clean_price(_safe_text(el))
+                    if p is not None:
+                        preco = p
+                        break
+            if old_sel:
+                for sel in [s.strip() for s in old_sel.split(",") if s.strip()]:
+                    el = container.query_selector(sel)
+                    if el:
+                        p = clean_price(_safe_text(el))
+                        if p is not None:
+                            preco_sem_desconto = p
+                            break
+            return preco, preco_sem_desconto
+
+        price_sel = selectors.get("price")
+        old_sel = selectors.get("old_price")
+        if price_sel:
+            el = container.query_selector(price_sel)
+            if el:
+                preco = clean_price(_safe_text(el))
+        if old_sel:
+            el = container.query_selector(old_sel)
+            if el:
+                preco_sem_desconto = clean_price(_safe_text(el))
+
+        return preco, preco_sem_desconto
+
+    except Exception:
+        return None, None
+
+
+def extract_product_cards(page, store_module, max_items=None):
+    selectors = getattr(store_module, "PRODUCT_SELECTORS", {}) or {}
+    card_sel = selectors.get("product_card", "a[href]")
+
+    anchors = page.query_selector_all(card_sel) or []
+    store_name = getattr(store_module, "STORE_NAME", "").lower()
+    # Pichau: markup muda; se não achou âncoras, tenta links relativos no main
+    if store_name == "pichau" and not anchors:
+        anchors = page.query_selector_all("[class*='grid'] a[href^='/']") or []
+        if not anchors:
+            anchors = page.query_selector_all("[class*='Product'] a[href^='/']") or []
+        if not anchors:
+            anchors = page.query_selector_all("main a[href^='/']") or []
+    if store_name == "pichau":
+        logging.info("Pichau: %s âncoras candidatas (seletor card)", len(anchors))
+    produtos = []
+
+    base = _get_root_domain(page.url)
+    seen_links = set()
+
+    for a in anchors:
+        try:
+            link = a.get_attribute("href")
+            if not link:
+                continue
+
+            link = _normalize_href(base, link, store_module)
+            if not link:
+                continue
+
+            if link in seen_links:
+                continue
+            seen_links.add(link)
+
+            if not is_valid_product_link(link, getattr(store_module, "STORE_NAME", "")):
+                continue
+
+            container = _closest_container(a)
+            if not container:
+                continue
+
+            if getattr(store_module, "STORE_NAME", "") == "terabyte":
+                if _terabyte_is_sold_out(container):
+                    continue
+
+            # nome
+            nome = None
+            list_name_sel = selectors.get("list_name")
+            # Pichau: o grid pode compartilhar um único h2 no container errado; o título fica no próprio link
+            if store_name == "pichau":
+                nome = (
+                    _safe_text(a)
+                    or a.get_attribute("aria-label")
+                    or a.get_attribute("title")
+                )
+            if not nome and list_name_sel:
+                try:
+                    name_el = container.query_selector(list_name_sel)
+                    if name_el:
+                        nome = _safe_text(name_el)
+                except Exception:
+                    pass
+
+            if not nome:
+                nome = _safe_text(a) or a.get_attribute("title") or a.get_attribute("aria-label")
+
+            nome = normalize_name(nome)
+
+            try:
+                container_text = container.inner_text()
+            except Exception:
+                container_text = ""
+
+            if not nome or len(nome) < 6:
+                nome = normalize_name(container_text.split("R$")[0].strip() if container_text else None)
+
+            if not nome or len(nome) < 6:
+                continue
+
+            esgotado = _is_out_of_stock_by_text(container_text or "", store_module)
+
+            # preço — Kabum: o texto do <a.productLink> traz os mesmos R$ do título; o container
+            # costuma ser grande demais e os seletores span.oldPriceCard pegam lixo.
+            if store_name == "kabum":
+                anchor_txt = _strip_parcelamento_do_texto(_safe_text(a) or "")
+                preco, preco_sem_desconto = _extract_prices_from_text(anchor_txt)
+                if preco is None:
+                    preco, preco_sem_desconto = _extract_prices_by_store(container, store_module)
+                    if preco is None:
+                        p1, p2 = _extract_prices_from_text(container_text or "")
+                        preco = p1
+                        if preco_sem_desconto is None:
+                            preco_sem_desconto = p2
+            else:
+                preco, preco_sem_desconto = _extract_prices_by_store(container, store_module)
+
+                if preco is None:
+                    p1, p2 = _extract_prices_from_text(container_text or "")
+                    preco = p1
+                    if preco_sem_desconto is None:
+                        preco_sem_desconto = p2
+
+            preco, preco_sem_desconto = _coerce_listing_prices_sane(preco, preco_sem_desconto)
+
+            imagem_url = _extract_listing_image_url(
+                page, container, store_module, anchor=a, product_link=link
+            )
+
+            produtos.append(
+                {
+                    "nome": nome,
+                    "link": link,
+                    "preco": preco,
+                    "preco_sem_desconto": preco_sem_desconto,
+                    "imagem_url": imagem_url,
+                    "esgotado": esgotado,
+                }
+            )
+
+            if max_items and len(produtos) >= max_items:
+                break
+
+        except Exception as e:
+            logging.warning(f"Erro ao extrair card de produto: {e}")
+            continue
+
+    logging.info(f"{len(produtos)} produtos encontrados na página")
+    return produtos
