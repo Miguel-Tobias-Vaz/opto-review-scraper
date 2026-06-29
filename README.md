@@ -1,8 +1,8 @@
 # OPTO Review Scraper
 
-Coleta automatizada de produtos na **Kabum**, **Pichau** e **Terabyte** (Playwright + Python). Envia dados normalizados para a API do [OPTO Review](https://github.com/clcarmo/opto-review) via webhook.
+Coleta produtos na **Kabum**, **Pichau** e **Terabyte** (Python + Playwright) e envia para a API do [OPTO Review](https://github.com/clcarmo/opto-review) via webhook.
 
-Repositório **independente** — não precisa clonar o monorepo do site.
+Repositório **standalone** — não inclui frontend nem backend.
 
 ---
 
@@ -17,35 +17,29 @@ cd opto-review-scraper
 .\iniciar-scraper.ps1
 ```
 
-Duplo clique em `iniciar-scraper.bat` também abre o menu.
+Duplo clique em `iniciar-scraper.bat` também funciona. No menu, **Enter** três vezes = teste rápido (Kabum, completo, 5/cat).
 
-### Qualquer sistema
+### Linux / macOS
 
 ```bash
-git clone https://github.com/SEU_USUARIO/opto-review-scraper.git
-cd opto-review-scraper
 pip install -r requirements.txt
 playwright install chromium
-cp scraper/.env.example scraper/.env   # edite API_URL e SCRAPER_API_KEY
+cp scraper/.env.example scraper/.env
 python -m scraper
 ```
 
-**Teste rápido no menu:** Enter três vezes → Kabum, modo completo, 5 produtos/categoria.
-
 ---
 
-## Conectar ao backend (OPTO Review)
+## Conectar ao backend
 
-No arquivo `scraper/.env`:
+`scraper/.env`:
 
 ```env
-API_URL=https://seu-backend.vercel.app/api/webhooks/atualizar-precos
+API_URL=http://localhost:3000/api/webhooks/atualizar-precos
 SCRAPER_API_KEY=mesma_chave_do_backend
 ```
 
-A chave `SCRAPER_API_KEY` deve ser **idêntica** à do `.env` do backend do projeto principal.
-
-Sem `.env` o scraper ainda grava JSON em `scraper/data/produtos_<loja>.json`.
+Sem `.env` os JSONs ainda são salvos em `scraper/data/produtos_<loja>.json`.
 
 ---
 
@@ -54,55 +48,107 @@ Sem `.env` o scraper ainda grava JSON em `scraper/data/produtos_<loja>.json`.
 ```bash
 python -m scraper --store kabum --mode complete --limit 10 --fresh
 python -m scraper --store terabyte --mode complete --category mouse,teclado
-python -m scraper --store all --mode complete --limit 5 --fresh
 ```
 
 | Argumento | Descrição |
 |-----------|-----------|
 | `--store` | kabum, pichau, terabyte, all |
-| `--mode` | simple (vitrine) ou **complete** (PDP — recomendado) |
+| `--mode` | **complete** (PDP, recomendado) ou simple (só vitrine) |
 | `--limit` | Máximo por categoria (`0` = ilimitado) |
-| `--fresh` | Apaga checkpoint e recomeça |
+| `--fresh` | Apaga checkpoint |
 | `--category` | Ex.: `mouse,teclado` |
 
+Ao terminar, o terminal mostra um **resumo** (coletados, specs vazias/incompletas, por categoria).
+
 ---
 
-## Rodar de graça (GitHub Actions)
+## Variáveis opcionais (`scraper/.env`)
 
-Repo **público** = minutos grátis ilimitados.
+| Variável | Efeito |
+|----------|--------|
+| `SCRAPER_PRODUCTS_PER_CATEGORY` | Limite padrão por categoria |
+| `SCRAPER_PAGE_TIMEOUT_MS` | Timeout de navegação (ms) |
+| `SCRAPER_PDP_MAX_ATTEMPTS` | Retentativas na PDP (padrão: 3) |
+| `SCRAPER_HEADLESS=1` | Navegador invisível |
+| `SCRAPER_CI=1` | Delays menores (GitHub Actions) |
+
+---
+
+## Supabase (banco de produção)
+
+1. Crie um projeto em [supabase.com](https://supabase.com)
+2. **SQL Editor** → rode o arquivo `supabase/schema.sql` (RLS ativo, leitura pública)
+3. **Settings → API** → copie **Project URL** e **service_role key**
+
+Importação local (após rodar o scraper):
+
+```powershell
+copy supabase\.env.example supabase\.env
+python scripts/import_to_supabase.py
+```
+
+---
+
+## GitHub Actions (grátis)
+
+Repo **público** = minutos ilimitados.
 
 1. Suba este repositório no GitHub
-2. **Settings → Secrets:** `SCRAPER_API_URL`, `SCRAPER_API_KEY`
-3. **Actions → Scraper agendado** — roda manualmente ou toda segunda 06:00 UTC
+2. **Settings → Secrets and variables → Actions:**
 
-Artifacts: JSON e logs para download.
+| Secret | Obrigatório | Descrição |
+|--------|-------------|-----------|
+| `SUPABASE_URL` | Sim | URL do projeto Supabase |
+| `SUPABASE_SERVICE_ROLE_KEY` | Sim | Chave service_role (escrita no banco) |
+| `SCRAPER_API_URL` | Não | Webhook do backend OPTO Review |
+| `SCRAPER_API_KEY` | Não | Chave do webhook (header `x-api-key`) |
 
----
+3. **Actions → Scraper agendado** — manual ou toda segunda 06:00 UTC
 
-## Estrutura
-
-```
-opto-review-scraper/
-├── scraper/              # Pacote Python
-│   ├── main.py
-│   ├── config/
-│   ├── stores/           # Seletores por loja
-│   ├── extractors/
-│   ├── utils/
-│   └── data/             # Saída JSON (gitignored)
-├── requirements.txt
-├── iniciar-scraper.ps1
-└── .github/workflows/
-```
+Fluxo no CI: scrape → import Supabase → artefatos JSON/log.
 
 ---
 
-## Documentação técnica
+## Estrutura do código
 
-Guia completo (pipeline, specs, troubleshooting): [`scraper/README.md`](scraper/README.md).
+```
+scraper/
+├── main.py              # CLI e orquestração
+├── config/              # categorias, settings, recommendation_specs
+├── stores/              # seletores CSS (kabum, pichau, terabyte)
+├── extractors/          # listagem, PDP, parser de specs
+├── utils/               # normalizer, inferência, API
+└── data/  logs/         # saída local (gitignored)
+```
+
+### Pipeline (modo complete)
+
+Listagem → valida URL → abre PDP (com retry) → `normalize_product` → webhook + JSON.
+
+Specs de saída (`especificacoes_padronizadas`) são **enxutas** (~5–7 campos por categoria). Ver `scraper/config/recommendation_specs.py`.
+
+### Onde mexer
+
+| Problema | Arquivo |
+|----------|---------|
+| Seletor quebrado | `stores/<loja>.py` |
+| Specs vazias na PDP | `extractors/specs_parser.py` |
+| Alias de spec | `utils/normalizer.py` |
+| Inferência pelo título | `utils/spec_inference.py` |
+| URL inválida | `extractors/product_record.py` |
+
+---
+
+## Saída
+
+| Caminho | Conteúdo |
+|---------|----------|
+| `scraper/data/produtos_<loja>.json` | Última execução da loja |
+| `scraper/logs/scraper_<loja>.log` | Log + resumo |
+| Webhook | `POST` com `x-api-key` |
 
 ---
 
 ## Licença
 
-Mesmo critério do projeto OPTO Review (TCC).
+Projeto acadêmico (TCC) — OPTO Review.

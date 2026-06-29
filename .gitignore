@@ -11,6 +11,7 @@ venv/
 !.env.example
 !scraper/.env.example
 !scraper/.env.ci.example
+!supabase/.env.example
 
 # Saida local
 scraper/data/produtos_*.json
