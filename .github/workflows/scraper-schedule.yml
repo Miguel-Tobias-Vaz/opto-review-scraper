@@ -9,10 +9,11 @@ on:
         description: Loja
         type: choice
         options:
+          - all
           - kabum
           - pichau
           - terabyte
-        default: kabum
+        default: all
       limit:
         description: Produtos por categoria
         type: string
@@ -23,7 +24,7 @@ on:
         default: ""
 
 concurrency:
-  group: scraper-${{ github.workflow }}-${{ github.event.inputs.store || 'kabum' }}
+  group: scraper-${{ github.workflow }}-${{ github.event.inputs.store || 'all' }}
   cancel-in-progress: true
 
 jobs:
@@ -57,7 +58,7 @@ jobs:
 
       - name: Executar scraper
         run: |
-          STORE="${{ github.event.inputs.store || 'kabum' }}"
+          STORE="${{ github.event.inputs.store || 'all' }}"
           LIMIT="${{ github.event.inputs.limit || '2' }}"
           CAT="${{ github.event.inputs.category || '' }}"
           CMD=(python -m scraper --store "$STORE" --mode complete --limit "$LIMIT" --fresh)
@@ -74,7 +75,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: produtos-${{ github.event.inputs.store || 'kabum' }}-${{ github.run_number }}
+          name: produtos-${{ github.event.inputs.store || 'all' }}-${{ github.run_number }}
           path: scraper/data/produtos_*.json
           if-no-files-found: warn
           retention-days: 14

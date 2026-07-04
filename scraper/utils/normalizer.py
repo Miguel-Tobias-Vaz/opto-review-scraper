@@ -11,37 +11,112 @@ from scraper.utils.spec_value_normalize import canonicalize_recommendation_specs
 
 
 BRANDS = [
+    # Hardware (nomes longos primeiro — guess_brand ordena por tamanho)
+    "western digital",
+    "cooler master",
+    "team group",
+    "teamgroup",
+    "attack shark",
+    "aplus tech",
+    "dr. office",
+    "g skill",
+    "g.skill",
+    "kingston",
+    "gigabyte",
+    "samsung",
+    "seagate",
+    "crucial",
+    "hyperx",
+    "corsair",
+    "asrock",
+    "biostar",
+    "pcware",
+    "powercolor",
+    "steelseries",
     "logitech",
     "redragon",
-    "razer",
-    "corsair",
-    "hyperx",
-    "asus",
-    "attack shark",
-    "fantech",
-    "fortrek",
-    "havit",
+    "multilaser",
     "machenike",
-    "pcyes",
+    "fortrek",
     "rise mode",
+    "t-dagger",
+    "intel",
+    "nvidia",
+    "palit",
+    "galax",
+    "evga",
+    "sapphire",
+    "razer",
+    "fantech",
+    "xpg",
+    "adata",
+    "zotac",
+    "xfx",
+    "pny",
+    "amd",
+    "msi",
+    "asus",
+    "acer",
+    "aoc",
+    "wd",
+    "husky",
+    "havit",
+    "mancer",
     "dazz",
     "exbom",
     "knup",
     "k-mex",
-    "aplus tech",
     "eksa",
-    "acer",
-    "aoc",
-    "cooler master",
-    "steelseries",
-    "mancer",
-    "husky",
-    "t-dagger",
-    "multilaser",
+    "pcyes",
     "ninja",
-    "dr. office",
     "office",
 ]
+
+# Sufixos que não são modelo de produto (evita "Ddr4", "Matx", etc.)
+_JUNK_MODEL_TOKENS = frozenset(
+    {
+        "ddr3",
+        "ddr4",
+        "ddr5",
+        "matx",
+        "m-atx",
+        "micro atx",
+        "atx",
+        "itx",
+        "mini itx",
+        "e-atx",
+        "eatx",
+        "preto",
+        "branco",
+        "cinza",
+        "prata",
+        "vermelho",
+        "azul",
+        "verde",
+        "amarelo",
+        "rgb",
+        "dimm",
+        "sodimm",
+    }
+)
+
+_BRAND_DISPLAY_OVERRIDES = {
+    "amd": "AMD",
+    "intel": "Intel",
+    "msi": "MSI",
+    "asus": "ASUS",
+    "aoc": "AOC",
+    "wd": "WD",
+    "xpg": "XPG",
+    "nvidia": "NVIDIA",
+    "xfx": "XFX",
+    "pny": "PNY",
+    "pcware": "PCWare",
+    "pcyes": "PCYes",
+    "k-mex": "K-Mex",
+    "g skill": "G.Skill",
+    "g.skill": "G.Skill",
+}
 
 CATEGORY_TYPE_MAP = {
     "mouse": "periferico",
@@ -781,10 +856,13 @@ def guess_brand(name: str):
 
 
 def _brand_display_name(brand_key: str) -> str:
-    """Converte chave de BRANDS (minúscula) para exibição (ex.: cooler master → Cooler Master)."""
+    """Converte chave de BRANDS (minúscula) para exibição."""
     if not brand_key:
         return brand_key
-    return " ".join(w.capitalize() for w in str(brand_key).split())
+    key = str(brand_key).strip().lower()
+    if key in _BRAND_DISPLAY_OVERRIDES:
+        return _BRAND_DISPLAY_OVERRIDES[key]
+    return " ".join(w.capitalize() for w in key.split())
 
 
 def extract_dpi(text: str):
@@ -1137,27 +1215,130 @@ def filter_specs_for_recommendation(categoria: str, specs: dict) -> dict:
     return {k: v for k, v in specs.items() if k in allowed}
 
 
-def _extract_model_from_name(name: str):
+def _is_junk_model_token(value: str) -> bool:
+    if not value:
+        return True
+    normalized = re.sub(r"\s+", " ", str(value).strip().lower())
+    if normalized in _JUNK_MODEL_TOKENS:
+        return True
+    if len(normalized) <= 2:
+        return True
+    if re.fullmatch(r"ddr[345]", normalized):
+        return True
+    return False
+
+
+def _infer_processador_modelo(name: str) -> Optional[str]:
+    """Linha comercial AMD/Intel (Ryzen 5 7600, Core i5-14400, etc.)."""
+    if not name:
+        return None
+
+    patterns = [
+        r"\b(Ryzen(?:\s+Threadripper)?\s+\d+\s+\d{4}[A-Za-z0-9]*)\b",
+        r"\b(Ryzen\s+\d{4}[A-Za-z0-9]*)\b",
+        r"\b(Core\s+Ultra\s+\d+\s+\d{3,4}[A-Za-z0-9]*)\b",
+        r"\b(Core\s+i\d[\w-]*(?:\s+\d+[A-Za-z0-9]*)?)\b",
+        r"\b(Pentium(?:\s+Gold|\s+Silver)?\s+[\w-]+)\b",
+        r"\b(Celeron\s+[\w-]+)\b",
+        r"\b(Xeon\s+[\w-]+)\b",
+    ]
+
+    for pattern in patterns:
+        m = re.search(pattern, name, flags=re.IGNORECASE)
+        if m:
+            model = re.sub(r"\s+", " ", m.group(1).strip())
+            if not _is_junk_model_token(model):
+                return model
+    return None
+
+
+def _infer_marca_from_title(
+    nome: str, categoria: Optional[str] = None
+) -> Optional[str]:
+    if not nome:
+        return None
+
+    guessed = guess_brand(nome)
+    if guessed:
+        return _brand_display_name(guessed)
+
+    if categoria == "processadores":
+        tl = nome.lower()
+        if re.search(r"\bamd\b", tl):
+            return "AMD"
+        if re.search(r"\bintel\b", tl):
+            return "Intel"
+
+    return None
+
+
+def _infer_placa_mae_modelo(name: str, marca: Optional[str] = None) -> Optional[str]:
+    """Modelo de placa-mãe: sufixo após ' - ' ou token após a marca no título."""
+    if not name:
+        return None
+
+    suffix = re.search(r"\s+-\s+(.+)$", name)
+    if suffix:
+        candidate = re.sub(r"\s+", " ", suffix.group(1).strip())
+        if candidate and not _is_junk_model_token(candidate):
+            return candidate
+
+    if marca:
+        brand_pattern = re.escape(marca)
+        m = re.search(
+            rf"(?i)\b{brand_pattern}\s+([^,]+)",
+            name,
+        )
+        if m:
+            chunk = m.group(1).strip()
+            chunk = re.split(
+                r"\s+(?:rev\.|chipset|amd|intel|lga|am[45])\b",
+                chunk,
+                maxsplit=1,
+                flags=re.IGNORECASE,
+            )[0].strip()
+            if chunk and not _is_junk_model_token(chunk):
+                return chunk
+
+    return None
+
+
+def _extract_model_from_name(name: str, categoria: Optional[str] = None):
     if not name:
         return None
 
     raw = str(name).strip()
 
-    patterns = [
-        r"-\s*([A-Z0-9\-]{3,})$",
-        r",\s*([A-Z0-9\-]{3,})$",
-    ]
+    if categoria == "processadores":
+        cpu_model = _infer_processador_modelo(raw)
+        if cpu_model:
+            return cpu_model
 
-    for pattern in patterns:
-        m = re.search(pattern, raw, flags=re.IGNORECASE)
-        if m:
-            return m.group(1).strip()
+    if categoria == "placa_mae":
+        marca_hint = _infer_marca_from_title(raw, categoria)
+        board = _infer_placa_mae_modelo(raw, marca_hint)
+        if board:
+            return board
+
+    # Sufixo após " - " (Kabum/Pichau: part number ou nome comercial)
+    spaced_dash = re.search(r"\s+-\s+(.+)$", raw)
+    if spaced_dash:
+        suffix = re.sub(r"\s+", " ", spaced_dash.group(1).strip())
+        if suffix and not _is_junk_model_token(suffix):
+            return suffix
+
+    if categoria == "processadores":
+        part = re.search(r"\s+-\s+([A-Z0-9][A-Z0-9\-]{4,})$", raw, flags=re.IGNORECASE)
+        if part and not _is_junk_model_token(part.group(1)):
+            return part.group(1).strip()
 
     return None
 
 
 def _fill_marca_modelo_from_title(
-    specs: dict, nome_limpo: Optional[str]
+    specs: dict,
+    nome_limpo: Optional[str],
+    categoria: Optional[str] = None,
 ) -> dict:
     """Preenche marca/modelo canônicos a partir do título quando a PDP não trouxe."""
     if not isinstance(specs, dict):
@@ -1166,12 +1347,12 @@ def _fill_marca_modelo_from_title(
     nome = nome_limpo or ""
 
     if _empty_spec_value(out.get("marca")):
-        guessed = guess_brand(nome)
-        if guessed:
-            out["marca"] = _brand_display_name(guessed)
+        marca = _infer_marca_from_title(nome, categoria)
+        if marca:
+            out["marca"] = marca
 
     if _empty_spec_value(out.get("modelo")):
-        modelo = _extract_model_from_name(nome)
+        modelo = _extract_model_from_name(nome, categoria)
         if modelo:
             out["modelo"] = modelo
 
@@ -1219,7 +1400,7 @@ def _build_especificacoes_recomendacao(
 
     if not isinstance(raw, dict) or not raw:
         inferred = merge_specs_from_product_title(categoria, nome_infer, {})
-        inferred = _fill_marca_modelo_from_title(inferred, nome_infer)
+        inferred = _fill_marca_modelo_from_title(inferred, nome_infer, categoria)
         inferred = apply_title_precedence(categoria, nome_infer, inferred)
         inferred = _promote_wireless_to_conectividade(inferred)
         return filter_specs_for_recommendation(
@@ -1231,7 +1412,7 @@ def _build_especificacoes_recomendacao(
     norm = filter_specs_by_category(categoria, norm)
     norm = merge_specs_from_product_title(categoria, nome_infer, norm)
     norm = apply_title_precedence(categoria, nome_infer, norm)
-    norm = _fill_marca_modelo_from_title(norm, nome_infer)
+    norm = _fill_marca_modelo_from_title(norm, nome_infer, categoria)
     norm = _promote_wireless_to_conectividade(norm)
     norm = filter_specs_for_recommendation(categoria, norm)
     norm = canonicalize_recommendation_specs(categoria, norm)

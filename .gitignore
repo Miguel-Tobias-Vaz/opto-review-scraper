@@ -26,3 +26,6 @@ scraper/browser_profile_*/
 .idea/
 .vscode/
 *.swp
+
+# Viewer local (nao versionado)
+local-viewer/
