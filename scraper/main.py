@@ -658,7 +658,7 @@ def run_single_store(
 
                         base_record = apply_listing_to_base_record(
                             p,
-                            id=generate_product_id(),
+                            id=generate_product_id(store_name, link),
                             coletado_em=datetime.now().isoformat(timespec="seconds"),
                             loja=store_name,
                             categoria=category_name,
@@ -766,7 +766,7 @@ def run_single_store(
 
                     base_record = apply_listing_to_base_record(
                         p,
-                        id=generate_product_id(),
+                        id=generate_product_id(store_name, link),
                         coletado_em=datetime.now().isoformat(timespec="seconds"),
                         loja=store_name,
                         categoria=category_name,

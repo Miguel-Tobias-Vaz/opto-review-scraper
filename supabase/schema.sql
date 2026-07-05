@@ -54,7 +54,7 @@ create trigger produtos_set_updated_at
 
 create table if not exists public.precos_historico (
   id uuid primary key default gen_random_uuid(),
-  produto_id text not null references public.produtos (id) on delete cascade,
+  produto_id text not null references public.produtos (id) on update cascade on delete cascade,
   loja text not null,
   preco numeric(12, 2),
   preco_sem_desconto numeric(12, 2),

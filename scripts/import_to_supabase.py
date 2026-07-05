@@ -21,6 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / "supabase" / ".env")
 load_dotenv(ROOT / "scraper" / ".env")
 
+sys.path.insert(0, str(ROOT))
+from scraper.utils.helpers import generate_product_id
+
 SUPABASE_URL = (os.getenv("SUPABASE_URL") or "").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_ANON_KEY")
 TABLE = os.getenv("SUPABASE_TABLE", "produtos")
@@ -47,10 +50,12 @@ def _headers() -> dict:
 
 def _row(item: dict) -> dict:
     specs = item.get("especificacoes_padronizadas") or {}
+    loja = item.get("loja")
+    link = item.get("link")
     return {
-        "id": item.get("id"),
+        "id": generate_product_id(loja, link),
         "coletado_em": item.get("coletado_em"),
-        "loja": item.get("loja"),
+        "loja": loja,
         "categoria": item.get("categoria"),
         "categoria_display": item.get("categoria_display"),
         "tipo_categoria": item.get("tipo_categoria"),
@@ -74,12 +79,12 @@ def import_file(path: Path) -> int:
     if not isinstance(data, list):
         raise ValueError(f"{path} deve ser um array JSON")
 
-    rows = [_row(item) for item in data if item.get("id") and item.get("link")]
+    rows = [_row(item) for item in data if item.get("link") and item.get("loja")]
     if not rows:
         print(f"Nenhum produto válido em {path}")
         return 0
 
-    url = f"{SUPABASE_URL}/rest/v1/{TABLE}?on_conflict=id"
+    url = f"{SUPABASE_URL}/rest/v1/{TABLE}?on_conflict=loja,link"
     imported = 0
     for i in range(0, len(rows), BATCH_SIZE):
         chunk = rows[i : i + BATCH_SIZE]
