@@ -4,8 +4,8 @@ STORE_NAME = "terabyte"
 
 PRODUCT_SELECTORS = {
     # LISTAGEM
-    "product_card": "a[href*='/produto/'], a[href*='banner.php']",
-    "list_name": ".prod-name, .nome-produto, h2, h3",
+    "product_card": "a[href*='/produto/']",
+    "list_name": ".prod-name, .nome-produto, [class*='prod-name'], [class*='nome-produto']",
     "list_image": "img[src*='terabyteshop'], .tbt_img img[src], [class*='prod-img'] img[src], img[src]",
     # Preço costuma ficar fora do <a>; o container do card deve incluir estes nós
     "list_price": ".val-prod, .prod-new-val, .preco-por, .precoPor, .preco-vista, [class*='val-prod']",

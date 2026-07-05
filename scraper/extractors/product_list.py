@@ -1,7 +1,7 @@
 import logging
 import re
 from typing import Optional
-from urllib.parse import urlparse, urljoin
+from urllib.parse import unquote, urlparse, urljoin
 
 from scraper.extractors.product_record import is_valid_product_link
 from scraper.utils.helpers import normalize_name, clean_price
@@ -33,6 +33,84 @@ def _get_root_domain(url: str) -> str:
     if len(parts) >= 3:
         return parts[0] + "//" + parts[2]
     return url
+
+
+def _is_junk_listing_name(nome: Optional[str]) -> bool:
+    """Rejeita título de vitrine que é só domínio, URL ou lixo curto."""
+    if not nome or len(str(nome).strip()) < 6:
+        return True
+    n = re.sub(r"\s+", " ", str(nome).strip().lower())
+    if n.startswith("http://") or n.startswith("https://"):
+        return True
+    if re.fullmatch(r"(www\.)?[\w-]+\.(com\.br|com|net|shop)(/[\w-]*)?", n):
+        return True
+    if n in ("www.terabyteshop.com.br", "terabyteshop.com.br", "www.kabum.com.br", "www.pichau.com.br"):
+        return True
+    if "terabyteshop.com" in n and len(n) <= 28:
+        return True
+    return False
+
+
+def _name_from_link_slug(link: str, store_name: str) -> Optional[str]:
+    """Fallback: slug legível a partir da URL do produto."""
+    if not link:
+        return None
+    lower = link.lower()
+    slug = None
+    if store_name == "terabyte" or "terabyteshop" in lower:
+        m = re.search(r"/produto/\d+/([^/?#]+)", link, re.I)
+        if m:
+            slug = unquote(m.group(1))
+    elif store_name == "kabum" or "kabum.com.br" in lower:
+        m = re.search(r"/produto/\d+/([^/?#]+)", link, re.I)
+        if m:
+            slug = unquote(m.group(1))
+    elif store_name == "pichau" or "pichau.com.br" in lower:
+        path = urlparse(link).path.strip("/")
+        if path and "/produto" not in path.lower():
+            slug = path.split("/")[-1]
+    if not slug:
+        return None
+    nome = re.sub(r"[-_]+", " ", slug)
+    nome = re.sub(r"\s+", " ", nome).strip()
+    return normalize_name(nome) if len(nome) >= 6 else None
+
+
+def _extract_terabyte_listing_name(a, container, selectors, link: str) -> Optional[str]:
+    """Terabyte: título no card, atributos do link ou slug da URL — nunca só o domínio."""
+    list_name_sel = selectors.get("list_name") or ""
+    for sel in [s.strip() for s in list_name_sel.split(",") if s.strip()]:
+        try:
+            name_el = container.query_selector(sel)
+            if name_el:
+                candidate = normalize_name(_safe_text(name_el))
+                if candidate and not _is_junk_listing_name(candidate):
+                    return candidate
+        except Exception:
+            continue
+
+    for attr in ("title", "aria-label"):
+        try:
+            candidate = normalize_name(a.get_attribute(attr))
+            if candidate and not _is_junk_listing_name(candidate):
+                return candidate
+        except Exception:
+            continue
+
+    try:
+        img = container.query_selector("img[alt]")
+        if img:
+            alt = normalize_name(img.get_attribute("alt"))
+            if alt and not _is_junk_listing_name(alt):
+                return alt
+    except Exception:
+        pass
+
+    anchor_txt = normalize_name(_safe_text(a))
+    if anchor_txt and not _is_junk_listing_name(anchor_txt):
+        return anchor_txt
+
+    return _name_from_link_slug(link, "terabyte")
 
 
 def _safe_text(el):
@@ -536,14 +614,15 @@ def extract_product_cards(page, store_module, max_items=None):
             # nome
             nome = None
             list_name_sel = selectors.get("list_name")
-            # Pichau: o grid pode compartilhar um único h2 no container errado; o título fica no próprio link
-            if store_name == "pichau":
+            if store_name == "terabyte":
+                nome = _extract_terabyte_listing_name(a, container, selectors, link)
+            elif store_name == "pichau":
                 nome = (
                     _safe_text(a)
                     or a.get_attribute("aria-label")
                     or a.get_attribute("title")
                 )
-            if not nome and list_name_sel:
+            if not nome and list_name_sel and store_name != "terabyte":
                 try:
                     name_el = container.query_selector(list_name_sel)
                     if name_el:
@@ -561,10 +640,13 @@ def extract_product_cards(page, store_module, max_items=None):
             except Exception:
                 container_text = ""
 
-            if not nome or len(nome) < 6:
+            if not nome or _is_junk_listing_name(nome):
                 nome = normalize_name(container_text.split("R$")[0].strip() if container_text else None)
 
-            if not nome or len(nome) < 6:
+            if not nome or _is_junk_listing_name(nome):
+                nome = _name_from_link_slug(link, store_name)
+
+            if not nome or _is_junk_listing_name(nome):
                 continue
 
             esgotado = _is_out_of_stock_by_text(container_text or "", store_module)

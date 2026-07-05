@@ -1,7 +1,7 @@
 import logging
 import re
 from typing import Optional
-from urllib.parse import urljoin
+from urllib.parse import unquote, urljoin
 
 from scraper.extractors.specs_parser import extract_specs
 from scraper.utils.helpers import clean_price, normalize_name
@@ -163,16 +163,32 @@ def _extract_generic_detail_prices(page, selectors):
     return preco, preco_sem_desconto
 
 
-def extract_product_details(page, store_module):
+def _is_junk_detail_name(nome: Optional[str]) -> bool:
+    if not nome or len(str(nome).strip()) < 6:
+        return True
+    n = str(nome).strip().lower()
+    if "terabyteshop.com" in n and len(n) <= 32:
+        return True
+    if re.fullmatch(r"(www\.)?[\w-]+\.(com\.br|com)", n):
+        return True
+    return False
+
+
+def _name_from_terabyte_url(link: str) -> Optional[str]:
+    m = re.search(r"/produto/\d+/([^/?#]+)", link or "", re.I)
+    if not m:
+        return None
+    slug = unquote(m.group(1))
+    nome = re.sub(r"[-_]+", " ", slug)
+    nome = re.sub(r"\s+", " ", nome).strip()
+    return normalize_name(nome) if len(nome) >= 6 else None
+
+
+def _extract_detail_name(page, store_module) -> Optional[str]:
     selectors = store_module.PRODUCT_SELECTORS
     store_name = getattr(store_module, "STORE_NAME", "").lower()
-
     nome = None
-    preco = None
-    preco_sem_desconto = None
-    esgotado = False
 
-    # Nome
     try:
         name_sel = selectors.get("product_name") or "h1"
         el = page.query_selector(name_sel)
@@ -180,6 +196,43 @@ def extract_product_details(page, store_module):
             nome = normalize_name(el.inner_text())
     except Exception:
         pass
+
+    if _is_junk_detail_name(nome):
+        nome = None
+
+    if not nome:
+        for meta_sel in ("meta[property='og:title']", "meta[name='twitter:title']"):
+            try:
+                el = page.query_selector(meta_sel)
+                if el:
+                    raw = el.get_attribute("content") or ""
+                    raw = re.sub(
+                        r"\s*[-–|]\s*(TerabyteShop|Terabyte)\s*$",
+                        "",
+                        raw,
+                        flags=re.I,
+                    )
+                    candidate = normalize_name(raw)
+                    if candidate and not _is_junk_detail_name(candidate):
+                        nome = candidate
+                        break
+            except Exception:
+                continue
+
+    if store_name == "terabyte" and _is_junk_detail_name(nome):
+        nome = _name_from_terabyte_url(page.url) or nome
+
+    return nome if not _is_junk_detail_name(nome) else _name_from_terabyte_url(page.url)
+
+
+def extract_product_details(page, store_module):
+    selectors = store_module.PRODUCT_SELECTORS
+    store_name = getattr(store_module, "STORE_NAME", "").lower()
+
+    nome = _extract_detail_name(page, store_module)
+    preco = None
+    preco_sem_desconto = None
+    esgotado = False
 
     # Preço por loja (DETALHE)
     try:

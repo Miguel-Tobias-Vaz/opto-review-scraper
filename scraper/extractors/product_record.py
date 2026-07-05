@@ -82,6 +82,8 @@ def is_valid_product_link(link: str, loja: Optional[str] = None) -> bool:
         return "/produto/" in lower
 
     if store == "terabyte" or "terabyteshop.com.br" in host:
+        if "/produto/" not in lower:
+            return False
         if len(parts) == 1 and parts[0] in _CATEGORY_SLUGS:
             return False
         if len(parts) == 2 and parts[0] in ("hardware", "monitores", "perifericos"):
@@ -171,6 +173,11 @@ def has_minimal_product_fields(record: Dict[str, Any]) -> bool:
     # Títulos genéricos de vitrine (ex.: "Processadores Intel", "PLACA MÃE")
     nome_norm = re.sub(r"\s+", " ", str(nome).strip().lower())
     if nome_norm in ("processadores intel", "processadores amd", "placa mãe", "placa mae", "placa de vídeo", "placa de video"):
+        return False
+
+    if re.fullmatch(r"(www\.)?[\w-]+\.(com\.br|com)", nome_norm):
+        return False
+    if "terabyteshop.com" in nome_norm and len(nome_norm) <= 28:
         return False
 
     return bool(
