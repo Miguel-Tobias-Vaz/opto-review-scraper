@@ -1,173 +1,372 @@
-name: Scraper agendado
-
-on:
-  schedule:
-    - cron: "0 6 * * 1"
-  workflow_dispatch:
-    inputs:
-      store:
-        description: Loja
-        type: choice
-        options:
-          - all
-          - kabum
-          - pichau
-          - terabyte
-        default: all
-      limit:
-        description: Produtos por categoria
-        type: string
-        default: "2"
-      category:
-        description: Categorias (vazio = todas)
-        type: string
-        default: ""
-
-concurrency:
-  group: scraper-${{ github.workflow }}-${{ github.run_id }}
-  cancel-in-progress: false
-
-jobs:
-  resolve-stores:
-    runs-on: ubuntu-latest
-    outputs:
-      stores: ${{ steps.set.outputs.stores }}
-    steps:
-      - id: set
-        run: |
-          STORE="${{ github.event.inputs.store || 'all' }}"
-          if [ "$STORE" = "all" ]; then
-            echo 'stores=["kabum","pichau","terabyte"]' >> "$GITHUB_OUTPUT"
-          else
-            echo "stores=[\"$STORE\"]" >> "$GITHUB_OUTPUT"
-          fi
-
-  scrape:
-    needs: resolve-stores
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        store: ${{ fromJson(needs.resolve-stores.outputs.stores) }}
-
-    env:
-      SCRAPER_CI: "1"
-      SCRAPER_HEADLESS: "1"
-      SCRAPER_PAGE_TIMEOUT_MS: "90000"
-      SCRAPER_PDP_MAX_ATTEMPTS: "1"
-      SCRAPER_CF_WAIT_SECONDS: "20"
-      SCRAPER_CI_LISTING_ONLY_STORES: "pichau,terabyte"
-      API_URL: ${{ secrets.SCRAPER_API_URL }}
-      SCRAPER_API_KEY: ${{ secrets.SCRAPER_API_KEY }}
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.11"
-          cache: pip
-          cache-dependency-path: requirements.txt
-
-      - name: Instalar dependencias
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          playwright install chromium --with-deps
-
-      - name: Executar scraper (${{ matrix.store }})
-        run: |
-          LIMIT="${{ github.event.inputs.limit || '2' }}"
-          CAT="${{ github.event.inputs.category || '' }}"
-          if [ -z "$LIMIT" ]; then LIMIT="2"; fi
-          CMD=(python -m scraper --store "${{ matrix.store }}" --mode complete --limit "$LIMIT" --fresh)
-          if [ -n "$CAT" ]; then
-            CMD+=(--category "$CAT")
-          fi
-          "${CMD[@]}"
-
-      - name: Verificar JSON da loja
-        if: always()
-        run: |
-          F="scraper/data/produtos_${{ matrix.store }}.json"
-          if [ ! -f "$F" ]; then
-            echo "::warning::Faltando $F"
-            exit 1
-          fi
-          COUNT=$(python -c "import json; print(len(json.load(open('$F'))))")
-          echo "OK: $F ($COUNT produtos)"
-          if [ "$COUNT" -eq 0 ]; then
-            echo "::error::Nenhum produto em $F"
-            exit 1
-          fi
-
-      - name: Publicar JSON
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: produtos-${{ matrix.store }}-${{ github.run_number }}
-          path: scraper/data/produtos_${{ matrix.store }}.json
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Publicar log
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: log-${{ matrix.store }}-${{ github.run_number }}
-          path: scraper/logs/scraper_${{ matrix.store }}.log
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Publicar debug (bloqueio/seletor)
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: debug-${{ matrix.store }}-${{ github.run_number }}
-          path: scraper/logs/debug/
-          if-no-files-found: ignore
-          retention-days: 7
-
-  import:
-    needs: scrape
-    if: always() && !cancelled()
-    runs-on: ubuntu-latest
-    env:
-      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.11"
-          cache: pip
-          cache-dependency-path: requirements.txt
-
-      - name: Instalar dependencias
-        run: pip install -r requirements.txt
-
-      - name: Baixar JSONs das lojas
-        uses: actions/download-artifact@v7
-        with:
-          pattern: produtos-*-${{ github.run_number }}
-          merge-multiple: true
-          path: artifacts
-
-      - name: Preparar arquivos para import
-        run: |
-          mkdir -p scraper/data
-          find artifacts -name 'produtos_*.json' -exec cp {} scraper/data/ \;
-          ls -la scraper/data/ || true
-
-      - name: Enviar para Supabase
-        run: |
-          if ls scraper/data/produtos_*.json 1>/dev/null 2>&1; then
-            python scripts/import_to_supabase.py
-          else
-            echo "::warning::Nenhum JSON para importar"
-            exit 1
-          fi
-
+name: Scraper agendado
+
+
+
+on:
+
+  schedule:
+
+    - cron: "0 6 * * 1"
+
+  workflow_dispatch:
+
+    inputs:
+
+      store:
+
+        description: Loja
+
+        type: choice
+
+        options:
+
+          - all
+
+          - kabum
+
+          - pichau
+
+          - terabyte
+
+        default: all
+
+      limit:
+
+        description: Produtos por categoria
+
+        type: string
+
+        default: "2"
+
+      category:
+
+        description: Categorias (vazio = todas)
+
+        type: string
+
+        default: ""
+
+
+
+concurrency:
+
+  group: scraper-${{ github.workflow }}-${{ github.run_id }}
+
+  cancel-in-progress: false
+
+
+
+jobs:
+
+  resolve-stores:
+
+    runs-on: ubuntu-latest
+
+    outputs:
+
+      stores: ${{ steps.set.outputs.stores }}
+
+    steps:
+
+      - id: set
+
+        run: |
+
+          STORE="${{ github.event.inputs.store || 'all' }}"
+
+          if [ "$STORE" = "all" ]; then
+
+            echo 'stores=["kabum","pichau","terabyte"]' >> "$GITHUB_OUTPUT"
+
+          else
+
+            echo "stores=[\"$STORE\"]" >> "$GITHUB_OUTPUT"
+
+          fi
+
+
+
+  scrape:
+
+    needs: resolve-stores
+
+    runs-on: ubuntu-latest
+
+    timeout-minutes: 90
+
+    strategy:
+
+      fail-fast: false
+
+      matrix:
+
+        store: ${{ fromJson(needs.resolve-stores.outputs.stores) }}
+
+
+
+    env:
+
+      SCRAPER_CI: "1"
+
+      SCRAPER_HEADLESS: "1"
+
+      SCRAPER_PAGE_TIMEOUT_MS: "90000"
+
+      SCRAPER_PDP_MAX_ATTEMPTS: "1"
+
+      SCRAPER_CF_WAIT_SECONDS: "20"
+
+      SCRAPER_CI_LISTING_ONLY_STORES: "pichau,terabyte"
+      SCRAPER_CI_REQUIRED_STORES: "kabum"
+
+      API_URL: ${{ secrets.SCRAPER_API_URL }}
+
+      SCRAPER_API_KEY: ${{ secrets.SCRAPER_API_KEY }}
+
+
+
+    steps:
+
+      - uses: actions/checkout@v6
+
+
+
+      - uses: actions/setup-python@v6
+
+        with:
+
+          python-version: "3.11"
+
+          cache: pip
+
+          cache-dependency-path: requirements.txt
+
+
+
+      - name: Instalar dependencias
+
+        run: |
+
+          python -m pip install --upgrade pip
+
+          pip install -r requirements.txt
+
+          playwright install chromium --with-deps
+
+
+
+      - name: Executar scraper (${{ matrix.store }})
+
+        run: |
+
+          LIMIT="${{ github.event.inputs.limit || '2' }}"
+
+          CAT="${{ github.event.inputs.category || '' }}"
+
+          if [ -z "$LIMIT" ]; then LIMIT="2"; fi
+
+          CMD=(python -m scraper --store "${{ matrix.store }}" --mode complete --limit "$LIMIT" --fresh)
+
+          if [ -n "$CAT" ]; then
+
+            CMD+=(--category "$CAT")
+
+          fi
+
+          "${CMD[@]}"
+
+
+
+      - name: Verificar JSON da loja
+
+        if: always()
+
+        run: |
+
+          F="scraper/data/produtos_${{ matrix.store }}.json"
+
+          REQUIRED="${SCRAPER_CI_REQUIRED_STORES:-kabum}"
+
+          case ",$REQUIRED," in
+
+            *",${{ matrix.store }},"*) REQUIRED_STORE=1 ;;
+
+            *) REQUIRED_STORE=0 ;;
+
+          esac
+
+          if [ ! -f "$F" ]; then
+
+            if [ "$REQUIRED_STORE" -eq 1 ]; then
+
+              echo "::error::Faltando $F"
+
+              exit 1
+
+            fi
+
+            echo "::warning::Faltando $F (bloqueio no CI — loja opcional)"
+
+            exit 0
+
+          fi
+
+          COUNT=$(python -c "import json; print(len(json.load(open('$F'))))")
+
+          echo "OK: $F ($COUNT produtos)"
+
+          if [ "$COUNT" -eq 0 ]; then
+
+            if [ "$REQUIRED_STORE" -eq 1 ]; then
+
+              echo "::error::Nenhum produto em $F"
+
+              exit 1
+
+            fi
+
+            echo "::warning::Nenhum produto em $F (loja opcional)"
+
+            exit 0
+
+          fi
+
+
+
+      - name: Publicar JSON
+
+        if: always()
+
+        uses: actions/upload-artifact@v7
+
+        with:
+
+          name: produtos-${{ matrix.store }}-${{ github.run_number }}
+
+          path: scraper/data/produtos_${{ matrix.store }}.json
+
+          if-no-files-found: warn
+
+          retention-days: 14
+
+
+
+      - name: Publicar log
+
+        if: always()
+
+        uses: actions/upload-artifact@v7
+
+        with:
+
+          name: log-${{ matrix.store }}-${{ github.run_number }}
+
+          path: scraper/logs/scraper_${{ matrix.store }}.log
+
+          if-no-files-found: ignore
+
+          retention-days: 7
+
+
+
+      - name: Publicar debug (bloqueio/seletor)
+
+        if: failure()
+
+        uses: actions/upload-artifact@v7
+
+        with:
+
+          name: debug-${{ matrix.store }}-${{ github.run_number }}
+
+          path: scraper/logs/debug/
+
+          if-no-files-found: ignore
+
+          retention-days: 7
+
+
+
+  import:
+
+    needs: scrape
+
+    if: always() && !cancelled()
+
+    runs-on: ubuntu-latest
+
+    env:
+
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+
+
+
+    steps:
+
+      - uses: actions/checkout@v6
+
+
+
+      - uses: actions/setup-python@v6
+
+        with:
+
+          python-version: "3.11"
+
+          cache: pip
+
+          cache-dependency-path: requirements.txt
+
+
+
+      - name: Instalar dependencias
+
+        run: pip install -r requirements.txt
+
+
+
+      - name: Baixar JSONs das lojas
+
+        uses: actions/download-artifact@v7
+
+        with:
+
+          pattern: produtos-*-${{ github.run_number }}
+
+          merge-multiple: true
+
+          path: artifacts
+
+
+
+      - name: Preparar arquivos para import
+
+        run: |
+
+          mkdir -p scraper/data
+
+          find artifacts -name 'produtos_*.json' -exec cp {} scraper/data/ \;
+
+          ls -la scraper/data/ || true
+
+
+
+      - name: Enviar para Supabase
+
+        run: |
+
+          if ls scraper/data/produtos_*.json 1>/dev/null 2>&1; then
+
+            python scripts/import_to_supabase.py
+
+          else
+
+            echo "::warning::Nenhum JSON para importar"
+
+            exit 1
+
+          fi
+
+

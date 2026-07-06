@@ -30,6 +30,9 @@ SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_ANO
 TABLE = os.getenv("SUPABASE_TABLE", "produtos")
 BATCH_SIZE = max(1, int(os.getenv("SUPABASE_BATCH_SIZE", "100")))
 
+# None = ainda não testado; False = coluna ausente no banco (import sem grupo_produto)
+_grupo_produto_supported: bool | None = None
+
 
 def _configured() -> bool:
     return bool(SUPABASE_URL and SUPABASE_KEY)
@@ -49,11 +52,11 @@ def _headers() -> dict:
     }
 
 
-def _row(item: dict) -> dict:
+def _row(item: dict, *, include_grupo_produto: bool = True) -> dict:
     specs = item.get("especificacoes_padronizadas") or {}
     loja = item.get("loja")
     link = item.get("link")
-    return {
+    row = {
         "id": generate_product_id(loja, link),
         "coletado_em": item.get("coletado_em"),
         "loja": loja,
@@ -71,29 +74,57 @@ def _row(item: dict) -> dict:
         "imagem_url": item.get("imagem_url"),
         "marca": item.get("marca") or specs.get("marca"),
         "modelo": item.get("modelo") or specs.get("modelo"),
-        "grupo_produto": item.get("grupo_produto") or compute_grupo_produto(item),
         "especificacoes_padronizadas": specs,
     }
+    if include_grupo_produto:
+        row["grupo_produto"] = item.get("grupo_produto") or compute_grupo_produto(item)
+    return row
+
+
+def _missing_grupo_produto_column(response: requests.Response) -> bool:
+    if response.status_code != 400:
+        return False
+    text = (response.text or "").lower()
+    return "grupo_produto" in text and ("pgrst204" in text or "could not find" in text)
+
+
+def _post_rows(rows: list[dict]) -> requests.Response:
+    url = f"{SUPABASE_URL}/rest/v1/{TABLE}?on_conflict=loja,link"
+    return requests.post(url, headers=_headers(), json=rows, timeout=120)
 
 
 def import_file(path: Path) -> int:
+    global _grupo_produto_supported
+
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, list):
         raise ValueError(f"{path} deve ser um array JSON")
 
-    rows = [_row(item) for item in data if item.get("link") and item.get("loja")]
-    if not rows:
+    valid = [item for item in data if item.get("link") and item.get("loja")]
+    if not valid:
         print(f"Nenhum produto válido em {path}")
         return 0
 
-    url = f"{SUPABASE_URL}/rest/v1/{TABLE}?on_conflict=loja,link"
+    include_grupo = _grupo_produto_supported is not False
     imported = 0
-    for i in range(0, len(rows), BATCH_SIZE):
-        chunk = rows[i : i + BATCH_SIZE]
-        resp = requests.post(url, headers=_headers(), json=chunk, timeout=120)
+    for i in range(0, len(valid), BATCH_SIZE):
+        chunk_items = valid[i : i + BATCH_SIZE]
+        rows = [_row(item, include_grupo_produto=include_grupo) for item in chunk_items]
+        resp = _post_rows(rows)
+        if _missing_grupo_produto_column(resp) and include_grupo:
+            _grupo_produto_supported = False
+            print(
+                "Aviso: coluna grupo_produto ausente no Supabase; "
+                "importando sem ela. Rode supabase/migration_grupo_lojas.sql no SQL Editor.",
+                file=sys.stderr,
+            )
+            rows = [_row(item, include_grupo_produto=False) for item in chunk_items]
+            resp = _post_rows(rows)
         if resp.status_code not in (200, 201, 204):
             raise RuntimeError(f"Supabase {resp.status_code}: {resp.text[:500]}")
-        imported += len(chunk)
+        if _grupo_produto_supported is None:
+            _grupo_produto_supported = include_grupo
+        imported += len(chunk_items)
 
     print(f"OK: {imported} produtos importados de {path.name}")
     return imported
