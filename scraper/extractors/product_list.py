@@ -6,7 +6,7 @@ from typing import Optional
 from urllib.parse import unquote, urlparse, urljoin
 
 from scraper.extractors.product_record import is_valid_product_link
-from scraper.scraper.navigator import _dump_debug, _looks_blocked
+from scraper.scraper.navigator import _dump_debug, is_page_unavailable
 from scraper.utils.helpers import normalize_name, clean_price
 from scraper.utils.normalizer import _strip_parcelamento_do_texto
 
@@ -49,7 +49,19 @@ def prepare_listing_page(page, store_module) -> None:
     else:
         return
 
-    timeout = 90000 if _is_ci() else 30000
+    unavailable, reason = is_page_unavailable(page)
+    if unavailable:
+        logging.warning(
+            "%s: página indisponível (%s), pulando espera de vitrine | title=%s",
+            store_name,
+            reason,
+            page.title(),
+        )
+        if store_name == "pichau":
+            _dump_debug(page, f"pichau_unavailable_{reason}")
+        return
+
+    timeout = 25000 if _is_ci() else 30000
     try:
         page.evaluate(
             "() => window.scrollBy(0, Math.min(900, document.body?.scrollHeight || 900))"
@@ -70,8 +82,8 @@ def prepare_listing_page(page, store_module) -> None:
     logging.warning("%s: timeout aguardando produtos na vitrine", store_name)
     if store_name == "pichau":
         try:
-            blocked = _looks_blocked(page)
-            logging.warning("Pichau: bloqueio detectado=%s | title=%s", blocked, page.title())
+            unavail, reason = is_page_unavailable(page)
+            logging.warning("Pichau: indisponível=%s (%s) | title=%s", unavail, reason, page.title())
             _dump_debug(page, f"pichau_listing_empty_{store_name}")
         except Exception:
             pass

@@ -6,7 +6,7 @@ import random
 from datetime import datetime
 from pathlib import Path
 
-from scraper.config.settings import PAGE_TIMEOUT, BLOCK_COOLDOWN_MIN, BLOCK_COOLDOWN_MAX
+from scraper.config.settings import PAGE_TIMEOUT, BLOCK_COOLDOWN_MIN, BLOCK_COOLDOWN_MAX, CF_WAIT_SECONDS
 
 # Sempre relativo à pasta do projeto scraper (independe do cwd)
 _DEBUG_DIR = Path(__file__).resolve().parent.parent / "logs" / "debug"
@@ -57,12 +57,51 @@ def _goto_resilient(page, url: str) -> None:
         raise last_err
 
 
-def _wait_access_granted(page, tag: str, max_seconds: int = 75) -> bool:
+def is_page_unavailable(page) -> tuple[bool, str]:
+    """
+    Página inútil para scraping (manutenção anti-bot, Cloudflare, etc.).
+    Retorna (indisponível, motivo).
+    """
+    try:
+        title = (page.title() or "").lower()
+        if any(
+            m in title
+            for m in (
+                "site em manutenção",
+                "site em manutencao",
+                "pru pru",
+                "manutenção - pru",
+                "manutencao - pru",
+            )
+        ):
+            return True, "manutencao"
+    except Exception:
+        pass
+
+    try:
+        html = (page.content() or "").lower()
+        if "site em manutenção" in html or "site em manutencao" in html:
+            if "pru pru" in html or "manutenção" in html[:8000]:
+                return True, "manutencao"
+    except Exception:
+        pass
+
+    if _looks_blocked(page):
+        return True, "bloqueio"
+    return False, ""
+
+
+def _cf_wait_seconds() -> int:
+    return CF_WAIT_SECONDS if _is_ci() else 45
+
+
+def _wait_access_granted(page, tag: str, max_seconds: int | None = None) -> bool:
     """Aguarda Cloudflare / challenge passar (comum na Pichau em IPs de datacenter)."""
     if not _looks_blocked(page):
         return True
-    logging.warning("Desafio Cloudflare/bloqueio detectado (%s). Aguardando liberação...", tag)
-    deadline = time.time() + max_seconds
+    wait = max_seconds if max_seconds is not None else _cf_wait_seconds()
+    logging.warning("Desafio Cloudflare/bloqueio detectado (%s). Aguardando liberação (%ss)...", tag, wait)
+    deadline = time.time() + wait
     while time.time() < deadline:
         time.sleep(3)
         try:
@@ -159,20 +198,34 @@ def open_page(page, url: str, tag: str = ""):
 
         logging.info(f"URL final: {page.url}")
 
-        time.sleep(random.uniform(0.8, 2.2))
+        time.sleep(random.uniform(0.5, 1.5) if _is_ci() else random.uniform(0.8, 2.2))
 
-        cf_wait = 90 if _is_ci() else 45
-        if _looks_blocked(page):
-            if not _wait_access_granted(page, tag, cf_wait):
-                logging.warning("Bloqueio persiste; recarregando uma vez...")
-                _goto_resilient(page, url)
-                wait_page_settled(page)
-                _wait_access_granted(page, f"{tag}_retry", cf_wait)
+        unavailable, reason = is_page_unavailable(page)
+        if unavailable and reason == "manutencao":
+            logging.error(
+                "Página em manutenção/bloqueio anti-bot (%s): %s",
+                tag,
+                page.title(),
+            )
+            _dump_debug(page, f"unavailable_{reason}__{tag}")
+            return
 
         if _looks_blocked(page):
-            logging.warning("Possível bloqueio/captcha detectado. Salvando debug (HTML + screenshot).")
-            _dump_debug(page, f"blocked__{tag}")
-            _cooldown()
+            _wait_access_granted(page, tag)
+            if _is_ci():
+                if _looks_blocked(page):
+                    logging.warning("Bloqueio persiste no CI (%s); seguindo sem cooldown longo.", tag)
+                    _dump_debug(page, f"blocked__{tag}")
+            else:
+                if not _wait_access_granted(page, tag):
+                    logging.warning("Bloqueio persiste; recarregando uma vez...")
+                    _goto_resilient(page, url)
+                    wait_page_settled(page)
+                    _wait_access_granted(page, f"{tag}_retry")
+                if _looks_blocked(page):
+                    logging.warning("Possível bloqueio/captcha detectado. Salvando debug (HTML + screenshot).")
+                    _dump_debug(page, f"blocked__{tag}")
+                    _cooldown()
 
     except Exception as e:
         logging.error(f"Erro ao abrir página {url}: {e}")

@@ -43,7 +43,7 @@ from scraper.extractors.product_record import (
 )
 from scraper.scraper.browser import BrowserManager
 from scraper.scraper.human_behavior import random_delay, random_mouse_move, random_scroll
-from scraper.scraper.navigator import next_page, open_page, scroll_page
+from scraper.scraper.navigator import next_page, open_page, scroll_page, is_page_unavailable
 from scraper.stores import kabum, pichau, terabyte
 from scraper.utils.api_client import send_products_to_api
 from scraper.utils.checkpoint import clear_checkpoint, load_checkpoint, save_checkpoint
@@ -315,6 +315,26 @@ def _ci_mode() -> bool:
     return os.environ.get("SCRAPER_CI", "").strip().lower() in ("1", "true", "yes")
 
 
+def _effective_mode(store_name: str, mode: str) -> str:
+    """
+    No CI, Pichau/Terabyte costumam bloquear PDP (Cloudflare/manutenção).
+    Coleta só listagem nessas lojas para caber no timeout do Actions.
+    """
+    if mode != "complete" or not _ci_mode():
+        return mode
+    raw = os.environ.get("SCRAPER_CI_LISTING_ONLY_STORES", "pichau,terabyte").strip()
+    if raw.lower() in ("", "0", "none", "false", "no"):
+        return mode
+    listing_only = {s.strip().lower() for s in raw.split(",") if s.strip()}
+    if store_name.strip().lower() in listing_only:
+        logging.warning(
+            "CI: loja %s em modo listagem (sem PDP) — defina SCRAPER_CI_LISTING_ONLY_STORES= para desativar.",
+            store_name,
+        )
+        return "simple"
+    return mode
+
+
 def _validate_store_json(store: str) -> Optional[str]:
     """None = ok; string = motivo da falha."""
     path = Path(get_store_output_file(store))
@@ -570,6 +590,8 @@ def run_single_store(
     limit = _resolve_product_limit(product_limit)
     limited = limit is not None
 
+    mode = _effective_mode(store_name, mode)
+
     output_file = get_store_output_file(store_name)
     print("OUTPUT_FILE:", output_file)
     log_file = get_store_log_file(store_name)
@@ -663,6 +685,23 @@ def run_single_store(
             collected_in_category = 0
 
             open_page(listing_page, url, tag=f"{store_name}_{category_name}")
+
+            unavailable, unavail_reason = is_page_unavailable(listing_page)
+            if unavailable:
+                logging.error(
+                    "Loja %s indisponível em %s (%s) | title=%s",
+                    store_name,
+                    category_name,
+                    unavail_reason,
+                    listing_page.title(),
+                )
+                if store_name in ("pichau", "terabyte") and not all_data and not buffer_new:
+                    logging.error(
+                        "Abortando loja %s: site bloqueado/manutenção no datacenter do CI.",
+                        store_name,
+                    )
+                    break
+                continue
 
             # ==========================================
             # TERABYTE: infinite scroll

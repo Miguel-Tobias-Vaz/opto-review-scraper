@@ -85,6 +85,15 @@ if os.environ.get("SCRAPER_CI", "").strip().lower() in ("1", "true", "yes"):
 
 BLOCK_COOLDOWN_MIN = 35
 BLOCK_COOLDOWN_MAX = 90
+if os.environ.get("SCRAPER_CI", "").strip().lower() in ("1", "true", "yes"):
+    BLOCK_COOLDOWN_MIN = 2
+    BLOCK_COOLDOWN_MAX = 6
+
+# Espera máxima por desafio Cloudflare (navigator). Env: SCRAPER_CF_WAIT_SECONDS
+try:
+    CF_WAIT_SECONDS = max(5, int(os.environ.get("SCRAPER_CF_WAIT_SECONDS", "20")))
+except ValueError:
+    CF_WAIT_SECONDS = 20
 
 # ==============================
 # Scroll
@@ -93,7 +102,16 @@ BLOCK_COOLDOWN_MAX = 90
 SCROLL_STEP = 800
 
 # Terabyte (infinite scroll)
-MAX_SCROLL_PASSES = 10
+_ppc_scroll = os.environ.get("SCRAPER_MAX_SCROLL_PASSES", "").strip()
+if _ppc_scroll:
+    try:
+        MAX_SCROLL_PASSES = max(1, int(_ppc_scroll))
+    except ValueError:
+        MAX_SCROLL_PASSES = 10
+elif os.environ.get("SCRAPER_CI", "").strip().lower() in ("1", "true", "yes"):
+    MAX_SCROLL_PASSES = 3
+else:
+    MAX_SCROLL_PASSES = 10
 SCROLL_STALL_LIMIT = 3
 
 # ==============================
