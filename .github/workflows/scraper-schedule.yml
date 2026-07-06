@@ -106,3 +106,12 @@ jobs:
           path: scraper/logs/scraper_*.log
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Publicar debug (bloqueio/seletor)
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: debug-${{ github.run_number }}
+          path: scraper/logs/debug/
+          if-no-files-found: ignore
+          retention-days: 7

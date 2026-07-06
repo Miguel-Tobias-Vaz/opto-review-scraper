@@ -6,6 +6,7 @@ from typing import Optional
 from urllib.parse import unquote, urlparse, urljoin
 
 from scraper.extractors.product_record import is_valid_product_link
+from scraper.scraper.navigator import _dump_debug, _looks_blocked
 from scraper.utils.helpers import normalize_name, clean_price
 from scraper.utils.normalizer import _strip_parcelamento_do_texto
 
@@ -48,7 +49,7 @@ def prepare_listing_page(page, store_module) -> None:
     else:
         return
 
-    timeout = 60000 if _is_ci() else 30000
+    timeout = 90000 if _is_ci() else 30000
     try:
         page.evaluate(
             "() => window.scrollBy(0, Math.min(900, document.body?.scrollHeight || 900))"
@@ -67,6 +68,13 @@ def prepare_listing_page(page, store_module) -> None:
             continue
 
     logging.warning("%s: timeout aguardando produtos na vitrine", store_name)
+    if store_name == "pichau":
+        try:
+            blocked = _looks_blocked(page)
+            logging.warning("Pichau: bloqueio detectado=%s | title=%s", blocked, page.title())
+            _dump_debug(page, f"pichau_listing_empty_{store_name}")
+        except Exception:
+            pass
 
 
 def _coerce_listing_prices_sane(preco, preco_sem_desconto):
@@ -640,6 +648,8 @@ def extract_product_cards(page, store_module, max_items=None):
     # Pichau: markup muda; se não achou âncoras, tenta links no grid/main
     if store_name == "pichau" and not anchors:
         for sel in (
+            "h2 a[href]",
+            "a:has(h2)",
             "[class*='grid'] a[href]",
             "[class*='Product'] a[href]",
             "main a[href]",

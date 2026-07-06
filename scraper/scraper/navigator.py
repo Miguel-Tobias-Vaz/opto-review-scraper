@@ -36,6 +36,46 @@ def wait_page_settled(page, timeout: int | None = None) -> None:
     else:
         page.wait_for_load_state("networkidle", timeout=t)
 
+
+def _navigation_wait_until() -> str:
+    return "load" if _is_ci() else "domcontentloaded"
+
+
+def _goto_resilient(page, url: str) -> None:
+    """goto com fallbacks no CI (Terabyte/Pichau podem não estabilizar em domcontentloaded)."""
+    primary = _navigation_wait_until()
+    fallbacks = ("domcontentloaded", "commit") if _is_ci() else ("load",)
+    last_err: Exception | None = None
+    for wait in (primary, *fallbacks):
+        try:
+            page.goto(url, timeout=PAGE_TIMEOUT, wait_until=wait)
+            return
+        except Exception as e:
+            last_err = e
+            logging.warning("goto wait_until=%s falhou para %s: %s", wait, url, e)
+    if last_err:
+        raise last_err
+
+
+def _wait_access_granted(page, tag: str, max_seconds: int = 75) -> bool:
+    """Aguarda Cloudflare / challenge passar (comum na Pichau em IPs de datacenter)."""
+    if not _looks_blocked(page):
+        return True
+    logging.warning("Desafio Cloudflare/bloqueio detectado (%s). Aguardando liberação...", tag)
+    deadline = time.time() + max_seconds
+    while time.time() < deadline:
+        time.sleep(3)
+        try:
+            if not _looks_blocked(page):
+                logging.info("Página liberada após desafio: %s", page.url)
+                return True
+        except Exception:
+            pass
+    if _looks_blocked(page):
+        _dump_debug(page, f"blocked_timeout__{tag}")
+        return False
+    return True
+
 def _safe_filename(text: str) -> str:
     text = re.sub(r"[^\w\-_.]+", "_", text.strip().lower())
     return text[:120] if len(text) > 120 else text
@@ -65,6 +105,13 @@ def _dump_debug(page, tag: str):
 
 
 def _looks_blocked(page) -> bool:
+    try:
+        title = (page.title() or "").lower()
+        if "just a moment" in title or "attention required" in title:
+            return True
+    except Exception:
+        pass
+
     try:
         url = (page.url or "").lower()
         if any(x in url for x in ["captcha", "challenge", "blocked", "access-denied", "cloudflare"]):
@@ -107,12 +154,20 @@ def open_page(page, url: str, tag: str = ""):
         tag = tag or url
         logging.info(f"Abrindo página: {url}")
 
-        page.goto(url, timeout=PAGE_TIMEOUT, wait_until="domcontentloaded")
+        _goto_resilient(page, url)
         wait_page_settled(page)
 
         logging.info(f"URL final: {page.url}")
 
         time.sleep(random.uniform(0.8, 2.2))
+
+        cf_wait = 90 if _is_ci() else 45
+        if _looks_blocked(page):
+            if not _wait_access_granted(page, tag, cf_wait):
+                logging.warning("Bloqueio persiste; recarregando uma vez...")
+                _goto_resilient(page, url)
+                wait_page_settled(page)
+                _wait_access_granted(page, f"{tag}_retry", cf_wait)
 
         if _looks_blocked(page):
             logging.warning("Possível bloqueio/captcha detectado. Salvando debug (HTML + screenshot).")
@@ -240,7 +295,7 @@ def next_page(page, store_module=None, current_page_no: int = 1) -> bool:
 
         if next_url != page.url:
             logging.info(f"Indo para próxima página (url): {next_url}")
-            page.goto(next_url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT)
+            page.goto(next_url, wait_until=_navigation_wait_until(), timeout=PAGE_TIMEOUT)
             wait_page_settled(page)
             logging.info(f"URL final (next): {page.url}")
 

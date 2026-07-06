@@ -15,7 +15,22 @@ _CHROMIUM_ARGS = [
     "--disable-infobars",
     "--no-sandbox",
     "--disable-dev-shm-usage",
+    "--disable-features=IsolateOrigins,site-per-process",
 ]
+
+_STEALTH_INIT = """
+Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+window.chrome = window.chrome || { runtime: {} };
+Object.defineProperty(navigator, 'languages', { get: () => ['pt-BR', 'pt', 'en-US', 'en'] });
+"""
+
+_CONTEXT_KWARGS = {
+    "locale": "pt-BR",
+    "timezone_id": "America/Sao_Paulo",
+    "extra_http_headers": {
+        "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+    },
+}
 
 
 def _is_ci() -> bool:
@@ -23,6 +38,13 @@ def _is_ci() -> bool:
         os.environ.get("SCRAPER_CI", "").strip().lower() in _CI_FLAGS
         or os.environ.get("CI", "").strip().lower() in _CI_FLAGS
     )
+
+
+def _apply_stealth(context) -> None:
+    try:
+        context.add_init_script(_STEALTH_INIT)
+    except Exception:
+        pass
 
 
 class BrowserManager:
@@ -33,15 +55,23 @@ class BrowserManager:
 
         if _is_ci():
             # GitHub Actions: contexto normal + viewport fixo (persistent context falha no headless Linux)
+            launch_args = [*_CHROMIUM_ARGS, "--headless=new"]
             self._browser = self.playwright.chromium.launch(
                 headless=HEADLESS,
                 slow_mo=SLOW_MO,
-                args=_CHROMIUM_ARGS,
+                args=launch_args,
+                ignore_default_args=["--enable-automation"],
             )
-            self.context = self._browser.new_context(
-                viewport={"width": 1920, "height": 1080},
-                user_agent=ua,
-            )
+            proxy_url = os.environ.get("SCRAPER_PROXY_URL", "").strip()
+            ctx_kwargs = {
+                "viewport": {"width": 1920, "height": 1080},
+                "user_agent": ua,
+                **_CONTEXT_KWARGS,
+            }
+            if proxy_url:
+                ctx_kwargs["proxy"] = {"server": proxy_url}
+            self.context = self._browser.new_context(**ctx_kwargs)
+            _apply_stealth(self.context)
         else:
             base_dir = Path(__file__).resolve().parent.parent
             profile_dir = base_dir / f"browser_profile_{store_name}"
@@ -54,7 +84,9 @@ class BrowserManager:
                 args=[*_CHROMIUM_ARGS, "--start-maximized"],
                 viewport=None,
                 user_agent=ua,
+                **_CONTEXT_KWARGS,
             )
+            _apply_stealth(self.context)
 
         self.context.set_default_timeout(PAGE_TIMEOUT)
 
