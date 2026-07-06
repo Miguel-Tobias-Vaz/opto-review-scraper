@@ -311,6 +311,77 @@ def _build_child_cmd(
     return cmd
 
 
+def _ci_mode() -> bool:
+    return os.environ.get("SCRAPER_CI", "").strip().lower() in ("1", "true", "yes")
+
+
+def _validate_store_json(store: str) -> Optional[str]:
+    """None = ok; string = motivo da falha."""
+    path = Path(get_store_output_file(store))
+    if not path.exists():
+        return "arquivo JSON não gerado"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return "JSON inválido"
+    if not isinstance(data, list) or not data:
+        return "nenhum produto coletado"
+    return None
+
+
+def _exit_if_stores_failed(stores: list, exit_codes: dict) -> None:
+    problems = []
+    for store in stores:
+        code = exit_codes.get(store)
+        if code not in (0, None):
+            problems.append(f"{store}: processo encerrou com código {code}")
+            continue
+        json_err = _validate_store_json(store)
+        if json_err:
+            problems.append(f"{store}: {json_err}")
+    if problems:
+        print("\n=== ERROS POR LOJA ===", file=sys.stderr)
+        for p in problems:
+            print(f"- {p}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _run_stores_sequential(
+    stores: list,
+    mode: str,
+    fresh: bool = False,
+    category_filter: Optional[Set[str]] = None,
+    product_limit: Optional[int] = None,
+):
+    print("\n=== EXECUÇÃO SEQUENCIAL POR LOJA ===")
+    print(f"Ordem: {', '.join(stores)}")
+    if _ci_mode():
+        print("(modo CI: uma loja por vez — evita falta de memória com 3 Chromium)\n")
+
+    exit_codes = {}
+    for store in stores:
+        print(f"\n--- Iniciando {store} ---")
+        run_single_store(
+            store,
+            mode,
+            fresh=fresh,
+            category_filter=category_filter,
+            product_limit=product_limit,
+        )
+        err = _validate_store_json(store)
+        exit_codes[store] = 0 if err is None else 1
+        if err:
+            print(f"{store}: {err}", file=sys.stderr)
+        else:
+            print(f"{store}: OK")
+
+    print("\nResumo final:")
+    for store, code in exit_codes.items():
+        print(f"- {store}: {code}")
+
+    _exit_if_stores_failed(stores, exit_codes)
+
+
 def _run_stores_in_parallel(
     stores: list,
     mode: str,
@@ -352,6 +423,8 @@ def _run_stores_in_parallel(
     for store in stores:
         print(f"- data/produtos_{store}.json")
 
+    _exit_if_stores_failed(stores, exit_codes)
+
 
 def _run_all_stores_in_parallel(
     mode: str,
@@ -359,13 +432,23 @@ def _run_all_stores_in_parallel(
     category_filter: Optional[Set[str]] = None,
     product_limit: Optional[int] = None,
 ):
-    _run_stores_in_parallel(
-        ["kabum", "pichau", "terabyte"],
-        mode,
-        fresh=fresh,
-        category_filter=category_filter,
-        product_limit=product_limit,
-    )
+    stores = ["kabum", "pichau", "terabyte"]
+    if _ci_mode():
+        _run_stores_sequential(
+            stores,
+            mode,
+            fresh=fresh,
+            category_filter=category_filter,
+            product_limit=product_limit,
+        )
+    else:
+        _run_stores_in_parallel(
+            stores,
+            mode,
+            fresh=fresh,
+            category_filter=category_filter,
+            product_limit=product_limit,
+        )
 
 
 def _parse_args():

@@ -61,11 +61,28 @@ jobs:
           STORE="${{ github.event.inputs.store || 'all' }}"
           LIMIT="${{ github.event.inputs.limit || '2' }}"
           CAT="${{ github.event.inputs.category || '' }}"
+          if [ -z "$LIMIT" ]; then LIMIT="2"; fi
           CMD=(python -m scraper --store "$STORE" --mode complete --limit "$LIMIT" --fresh)
           if [ -n "$CAT" ]; then
             CMD+=(--category "$CAT")
           fi
           "${CMD[@]}"
+
+      - name: Verificar JSON por loja
+        if: always()
+        run: |
+          echo "Arquivos gerados:"
+          ls -la scraper/data/produtos_*.json 2>/dev/null || echo "(nenhum)"
+          if [ "${{ github.event.inputs.store || 'all' }}" = "all" ]; then
+            for LOJA in kabum pichau terabyte; do
+              F="scraper/data/produtos_${LOJA}.json"
+              if [ ! -f "$F" ]; then
+                echo "::warning::Faltando $F"
+              else
+                echo "OK: $F ($(python -c "import json; print(len(json.load(open('$F'))))") produtos)"
+              fi
+            done
+          fi
 
       - name: Enviar para Supabase
         if: success()

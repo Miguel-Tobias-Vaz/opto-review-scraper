@@ -8,6 +8,7 @@ from scraper.utils.spec_inference import (
     merge_specs_from_product_title,
 )
 from scraper.utils.spec_value_normalize import canonicalize_recommendation_specs
+from scraper.utils.product_group import compute_grupo_produto
 
 
 BRANDS = [
@@ -1445,7 +1446,7 @@ def normalize_product(item: dict):
         _build_especificacoes_recomendacao(item, categoria, nome_limpo) if categoria else {}
     )
 
-    return {
+    payload = {
         "id": item.get("id"),
         "coletado_em": item.get("coletado_em"),
         "loja": item.get("loja"),
@@ -1467,3 +1468,5 @@ def normalize_product(item: dict):
         "modelo": specs_rec.get("modelo"),
         "especificacoes_padronizadas": specs_rec,
     }
+    payload["grupo_produto"] = compute_grupo_produto(payload)
+    return payload

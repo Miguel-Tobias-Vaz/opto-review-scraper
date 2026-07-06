@@ -23,6 +23,7 @@ load_dotenv(ROOT / "scraper" / ".env")
 
 sys.path.insert(0, str(ROOT))
 from scraper.utils.helpers import generate_product_id
+from scraper.utils.product_group import compute_grupo_produto
 
 SUPABASE_URL = (os.getenv("SUPABASE_URL") or "").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_ANON_KEY")
@@ -70,6 +71,7 @@ def _row(item: dict) -> dict:
         "imagem_url": item.get("imagem_url"),
         "marca": item.get("marca") or specs.get("marca"),
         "modelo": item.get("modelo") or specs.get("modelo"),
+        "grupo_produto": item.get("grupo_produto") or compute_grupo_produto(item),
         "especificacoes_padronizadas": specs,
     }
 
@@ -115,13 +117,24 @@ def main() -> None:
         )
 
     total = 0
+    imported_stores = []
     for path in paths:
         if not path.exists():
             print(f"Ignorado (não existe): {path}")
             continue
-        total += import_file(path)
+        n = import_file(path)
+        total += n
+        if n > 0:
+            imported_stores.append(path.stem.replace("produtos_", ""))
 
     print(f"Total: {total} produtos")
+    if imported_stores:
+        print(f"Lojas importadas: {', '.join(sorted(imported_stores))}")
+
+    expected = {"kabum", "pichau", "terabyte"}
+    missing = expected - set(imported_stores)
+    if paths == default_json_files() and missing and len(imported_stores) > 0:
+        print(f"Aviso: sem dados de {', '.join(sorted(missing))}", file=sys.stderr)
 
 
 if __name__ == "__main__":

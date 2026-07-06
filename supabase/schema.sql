@@ -21,6 +21,7 @@ create table if not exists public.produtos (
   imagem_url text,
   marca text,
   modelo text,
+  grupo_produto text,
   especificacoes_padronizadas jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -32,6 +33,7 @@ create unique index if not exists produtos_link_loja_uidx
 create index if not exists produtos_loja_idx on public.produtos (loja);
 create index if not exists produtos_categoria_idx on public.produtos (categoria);
 create index if not exists produtos_preco_idx on public.produtos (preco);
+create index if not exists produtos_grupo_idx on public.produtos (grupo_produto);
 create index if not exists produtos_specs_gin_idx
   on public.produtos using gin (especificacoes_padronizadas);
 
@@ -96,20 +98,34 @@ create or replace view public.v_produtos_resumo
 with (security_invoker = true)
 as
 select
-  id,
-  loja,
-  categoria_display,
-  nome_limpo,
-  preco,
-  preco_sem_desconto,
-  tem_desconto,
-  marca,
-  modelo,
-  coletado_em,
-  link
-from public.produtos
-where disponivel = true
-order by coletado_em desc nulls last;
+  p.id,
+  p.loja,
+  p.categoria_display,
+  p.nome_limpo,
+  p.preco,
+  p.preco_sem_desconto,
+  p.tem_desconto,
+  p.marca,
+  p.modelo,
+  p.grupo_produto,
+  coalesce(g.qtd_lojas, 1) as qtd_lojas,
+  coalesce(g.lojas_lista, p.loja) as lojas_lista,
+  p.coletado_em,
+  p.link
+from public.produtos p
+left join (
+  select
+    grupo_produto,
+    count(distinct loja)::int as qtd_lojas,
+    string_agg(distinct loja, ', ' order by loja) as lojas_lista
+  from public.produtos
+  where disponivel = true
+    and grupo_produto is not null
+    and btrim(grupo_produto) <> ''
+  group by grupo_produto
+) g on g.grupo_produto = p.grupo_produto
+where p.disponivel = true
+order by p.coletado_em desc nulls last;
 
 -- RLS (produção): leitura pública; escrita só via service_role (scraper / CI)
 alter table public.produtos enable row level security;
