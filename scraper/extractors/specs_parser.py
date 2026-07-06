@@ -3,6 +3,8 @@ import time
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
+from scraper.scraper.navigator import wait_page_settled
+
 
 def _safe_text(el):
     try:
@@ -406,7 +408,7 @@ def extract_specs(page, store_module=None):
                     continue
         elif opened:
             try:
-                page.wait_for_load_state("networkidle", timeout=10000)
+                wait_page_settled(page, timeout=10000)
             except Exception:
                 pass
 

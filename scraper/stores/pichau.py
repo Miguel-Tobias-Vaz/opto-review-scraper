@@ -2,17 +2,23 @@ STORE_NAME = "pichau"
 
 PRODUCT_SELECTORS = {
     # LISTAGEM — produtos podem ser /produto/... ou slug longo na raiz (article)
-    "product_card": "a[href*='/produto/'], a[href*='/produtos/'], article a[href^='/'], .mui-1ametm3-product_item a",
-    "list_name": "h2",
+    "product_card": (
+        "a[href*='/produto/'], a[href*='/produtos/'], "
+        "article a[href], [class*='product'] a[href], [data-cy*='product'] a"
+    ),
+    "list_name": "h2, [class*='productName'], [class*='product-name']",
     "list_image": "article img[src], img[src*='pichau'], img[src]",
-    "list_price": "div.mui-12athy2-price_vista",
-    "list_old_price": "span.mui-3ij2mi-strikeThrough",
+    "list_price": (
+        "[class*='price_vista'], [class*='priceVista'], "
+        "[data-cy*='price'], [class*='price-vista']"
+    ),
+    "list_old_price": "[class*='strikeThrough'], [class*='old-price'], s, del",
 
     # PÁGINA DO PRODUTO
     "product_name": "h1[data-cy='product-page-title'], h1",
     "product_image": "meta[property='og:image']",
-    "detail_price": "div.mui-1jk88bq-price_vista-extraSpacePriceVista",
-    "detail_total_price": "div.mui-7ie9un-price_total",
+    "detail_price": "[class*='price_vista'], [class*='priceVista'], [data-cy*='price']",
+    "detail_total_price": "[class*='price_total'], [class*='priceTotal']",
 
     # PAGINAÇÃO
     "next_page": "button[aria-label='Go to next page'], button[aria-label*='next page'], .MuiPagination-root button[aria-label*='next']",

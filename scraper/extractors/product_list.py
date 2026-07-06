@@ -1,5 +1,7 @@
 import logging
+import os
 import re
+import time
 from typing import Optional
 from urllib.parse import unquote, urlparse, urljoin
 
@@ -12,6 +14,59 @@ PRICE_RE = re.compile(r"R\$\s*[\d\.]+,\d{2}|R\$[\d\.]+,\d{2}")
 
 # "De" costuma ser até ~15× o à vista; acima disso costuma ser lixo do DOM (outro card, frete, etc.)
 _MAX_DE_VS_POR_RATIO = 15.0
+
+_CI_FLAGS = ("1", "true", "yes")
+
+_PICHAU_LISTING_SELECTORS = (
+    "a[href*='/produto/']",
+    "article a[href]",
+    "[class*='product'] a[href]",
+    "main a[href]",
+)
+
+_TERABYTE_LISTING_SELECTORS = (
+    "a[href*='/produto/']",
+    ".product-item",
+    "article a[href]",
+)
+
+
+def _is_ci() -> bool:
+    return (
+        os.environ.get("SCRAPER_CI", "").strip().lower() in _CI_FLAGS
+        or os.environ.get("CI", "").strip().lower() in _CI_FLAGS
+    )
+
+
+def prepare_listing_page(page, store_module) -> None:
+    """Aguarda vitrine hidratar (Pichau/Terabyte renderizam cards via JS após domcontentloaded)."""
+    store_name = getattr(store_module, "STORE_NAME", "").lower()
+    if store_name == "pichau":
+        selectors = _PICHAU_LISTING_SELECTORS
+    elif store_name == "terabyte":
+        selectors = _TERABYTE_LISTING_SELECTORS
+    else:
+        return
+
+    timeout = 60000 if _is_ci() else 30000
+    try:
+        page.evaluate(
+            "() => window.scrollBy(0, Math.min(900, document.body?.scrollHeight || 900))"
+        )
+    except Exception:
+        pass
+
+    for sel in selectors:
+        try:
+            page.wait_for_selector(sel, timeout=timeout, state="attached")
+            logging.info("%s: vitrine detectada (%s)", store_name, sel)
+            if store_name == "pichau":
+                time.sleep(1.0 if _is_ci() else 0.5)
+            return
+        except Exception:
+            continue
+
+    logging.warning("%s: timeout aguardando produtos na vitrine", store_name)
 
 
 def _coerce_listing_prices_sane(preco, preco_sem_desconto):
@@ -520,13 +575,21 @@ def _extract_prices_by_store(container, store_module):
 
     try:
         if store_name in ("kabum", "pichau"):
-            current_el = container.query_selector(selectors.get("list_price"))
+            list_price_sels = selectors.get("list_price") or ""
             old_sel = selectors.get("list_old_price")
-            old_el = container.query_selector(old_sel) if old_sel else None
-            if current_el:
-                preco = clean_price(_safe_text(current_el))
-            if old_el:
-                preco_sem_desconto = clean_price(_safe_text(old_el))
+            for sel in [s.strip() for s in list_price_sels.split(",") if s.strip()]:
+                current_el = container.query_selector(sel)
+                if current_el:
+                    preco = clean_price(_safe_text(current_el))
+                    if preco is not None:
+                        break
+            if old_sel:
+                for sel in [s.strip() for s in old_sel.split(",") if s.strip()]:
+                    old_el = container.query_selector(sel)
+                    if old_el:
+                        preco_sem_desconto = clean_price(_safe_text(old_el))
+                        if preco_sem_desconto is not None:
+                            break
             return preco, preco_sem_desconto
 
         if store_name == "terabyte" and selectors.get("list_price"):
@@ -567,18 +630,24 @@ def _extract_prices_by_store(container, store_module):
 
 
 def extract_product_cards(page, store_module, max_items=None):
+    prepare_listing_page(page, store_module)
+
     selectors = getattr(store_module, "PRODUCT_SELECTORS", {}) or {}
     card_sel = selectors.get("product_card", "a[href]")
 
     anchors = page.query_selector_all(card_sel) or []
     store_name = getattr(store_module, "STORE_NAME", "").lower()
-    # Pichau: markup muda; se não achou âncoras, tenta links relativos no main
+    # Pichau: markup muda; se não achou âncoras, tenta links no grid/main
     if store_name == "pichau" and not anchors:
-        anchors = page.query_selector_all("[class*='grid'] a[href^='/']") or []
-        if not anchors:
-            anchors = page.query_selector_all("[class*='Product'] a[href^='/']") or []
-        if not anchors:
-            anchors = page.query_selector_all("main a[href^='/']") or []
+        for sel in (
+            "[class*='grid'] a[href]",
+            "[class*='Product'] a[href]",
+            "main a[href]",
+            "a[href*='pichau.com.br/']",
+        ):
+            anchors = page.query_selector_all(sel) or []
+            if anchors:
+                break
     if store_name == "pichau":
         logging.info("Pichau: %s âncoras candidatas (seletor card)", len(anchors))
     produtos = []

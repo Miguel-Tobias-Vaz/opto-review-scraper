@@ -11,6 +11,31 @@ from scraper.config.settings import PAGE_TIMEOUT, BLOCK_COOLDOWN_MIN, BLOCK_COOL
 # Sempre relativo à pasta do projeto scraper (independe do cwd)
 _DEBUG_DIR = Path(__file__).resolve().parent.parent / "logs" / "debug"
 
+_CI_FLAGS = ("1", "true", "yes")
+
+
+def _is_ci() -> bool:
+    return (
+        os.environ.get("SCRAPER_CI", "").strip().lower() in _CI_FLAGS
+        or os.environ.get("CI", "").strip().lower() in _CI_FLAGS
+    )
+
+
+def wait_page_settled(page, timeout: int | None = None) -> None:
+    """
+    Após domcontentloaded: networkidle localmente.
+    No CI, analytics/ads impedem networkidle — usa load + pausa para hidratação (React/MUI).
+    """
+    t = PAGE_TIMEOUT if timeout is None else timeout
+    if _is_ci():
+        try:
+            page.wait_for_load_state("load", timeout=min(30000, t))
+        except Exception:
+            pass
+        time.sleep(random.uniform(1.2, 2.5))
+    else:
+        page.wait_for_load_state("networkidle", timeout=t)
+
 def _safe_filename(text: str) -> str:
     text = re.sub(r"[^\w\-_.]+", "_", text.strip().lower())
     return text[:120] if len(text) > 120 else text
@@ -83,7 +108,7 @@ def open_page(page, url: str, tag: str = ""):
         logging.info(f"Abrindo página: {url}")
 
         page.goto(url, timeout=PAGE_TIMEOUT, wait_until="domcontentloaded")
-        page.wait_for_load_state("networkidle", timeout=PAGE_TIMEOUT)
+        wait_page_settled(page)
 
         logging.info(f"URL final: {page.url}")
 
@@ -154,7 +179,7 @@ def next_page(page, store_module=None, current_page_no: int = 1) -> bool:
                     time.sleep(random.uniform(0.3, 0.9))
                     el.click(timeout=7000)
 
-                    page.wait_for_load_state("networkidle", timeout=PAGE_TIMEOUT)
+                    wait_page_settled(page)
                     logging.info(f"URL final (next): {page.url}")
 
                     time.sleep(random.uniform(1.0, 2.5))
@@ -195,7 +220,7 @@ def next_page(page, store_module=None, current_page_no: int = 1) -> bool:
                     time.sleep(random.uniform(0.3, 0.9))
                     el.click(timeout=7000)
 
-                    page.wait_for_load_state("networkidle", timeout=PAGE_TIMEOUT)
+                    wait_page_settled(page)
                     logging.info(f"URL final (next): {page.url}")
 
                     time.sleep(random.uniform(1.0, 2.5))
@@ -216,7 +241,7 @@ def next_page(page, store_module=None, current_page_no: int = 1) -> bool:
         if next_url != page.url:
             logging.info(f"Indo para próxima página (url): {next_url}")
             page.goto(next_url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT)
-            page.wait_for_load_state("networkidle", timeout=PAGE_TIMEOUT)
+            wait_page_settled(page)
             logging.info(f"URL final (next): {page.url}")
 
             time.sleep(random.uniform(1.0, 2.5))

@@ -36,6 +36,7 @@ jobs:
       SCRAPER_CI: "1"
       SCRAPER_HEADLESS: "1"
       SCRAPER_PAGE_TIMEOUT_MS: "120000"
+      SCRAPER_PDP_MAX_ATTEMPTS: "2"
       API_URL: ${{ secrets.SCRAPER_API_URL }}
       SCRAPER_API_KEY: ${{ secrets.SCRAPER_API_KEY }}
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
