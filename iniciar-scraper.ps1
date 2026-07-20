@@ -2,13 +2,14 @@
 # Uso:
 #   .\iniciar-scraper.ps1              → menu interativo
 #   .\iniciar-scraper.ps1 -Setup       → instala dependências
-#   .\iniciar-scraper.ps1 -Store kabum -Mode complete -Limit 5 -Fresh
+#   .\iniciar-scraper.ps1 -Store kabum -Mode incremental -Limit 5 -Fresh
+#   .\scripts\run_local_incremental.ps1 -Store pichau   → Pichau/Terabyte no PC
 
 param(
     [switch]$Setup,
     [ValidateSet("kabum", "pichau", "terabyte", "all")]
     [string]$Store,
-    [ValidateSet("simple", "complete")]
+    [ValidateSet("simple", "complete", "incremental")]
     [string]$Mode,
     [int]$Limit = -1,
     [switch]$Fresh

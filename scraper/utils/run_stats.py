@@ -53,6 +53,9 @@ class RunStats:
         self.pdp_retry_events = 0
         self.empty_specs = 0
         self.incomplete_specs = 0
+        self.inc_unchanged = 0
+        self.inc_new = 0
+        self.inc_changed = 0
         self.by_category: Dict[str, int] = defaultdict(int)
         self.incomplete_by_category: Dict[str, int] = defaultdict(int)
 
@@ -78,6 +81,15 @@ class RunStats:
         if count > 0:
             self.pdp_retry_events += count
 
+    def record_incremental_unchanged(self) -> None:
+        self.inc_unchanged += 1
+
+    def record_incremental_new(self) -> None:
+        self.inc_new += 1
+
+    def record_incremental_changed(self) -> None:
+        self.inc_changed += 1
+
     def format_summary(self, store_name: str, mode: str) -> str:
         lines = [
             "",
@@ -86,6 +98,11 @@ class RunStats:
             f"Coletados: {self.collected} | Ignorados: {self.skipped} | Falhas PDP (apos retries): {self.pdp_failures}",
             f"Specs vazias: {self.empty_specs} | Incompletas (recomendacao): {self.incomplete_specs}",
         ]
+        if mode == "incremental" or self.inc_unchanged or self.inc_new or self.inc_changed:
+            lines.append(
+                f"Incremental: novos={self.inc_new} | alterados={self.inc_changed} | "
+                f"sem mudanca (skip PDP)={self.inc_unchanged}"
+            )
         if self.pdp_retry_events:
             lines.append(f"Retentativas PDP (specs vazias/erro): {self.pdp_retry_events}")
 

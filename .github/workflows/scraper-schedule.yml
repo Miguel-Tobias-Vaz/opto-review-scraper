@@ -3,11 +3,7 @@ name: Scraper agendado
 
 
 on:
-
-  schedule:
-
-    - cron: "0 6 * * 1"
-
+  # Diario Kabum = kabum-daily.yml. Este fica manual (teste / complete).
   workflow_dispatch:
 
     inputs:
@@ -165,7 +161,7 @@ jobs:
 
           if [ -z "$LIMIT" ]; then LIMIT="2"; fi
 
-          CMD=(python -m scraper --store "${{ matrix.store }}" --mode complete --limit "$LIMIT" --fresh)
+          CMD=(python -m scraper --store "${{ matrix.store }}" --mode incremental --limit "$LIMIT" --fresh)
 
           if [ -n "$CAT" ]; then
 

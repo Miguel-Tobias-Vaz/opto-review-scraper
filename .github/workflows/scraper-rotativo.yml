@@ -1,6 +1,6 @@
 # Roda uma combinação loja × categoria por job (ex.: kabum+mouse, terabyte+mouse, …).
-# Import no Supabase após cada job — os dados acumulam por upsert (loja+link).
-# Concurrency por loja: só 1 job Kabum (ou Terabyte) por vez na fila.
+# Modo incremental: PDP só se novo/alterado (Supabase).
+# Preferir kabum-daily.yml para Kabum e scripts/run_local_incremental.ps1 para Pichau/Terabyte.
 
 name: Scraper rotativo
 
@@ -19,9 +19,6 @@ on:
         description: Categorias (vazio = todas as 10)
         type: string
         default: ""
-  schedule:
-    # Seg–sex 06:00 BRT (09:00 UTC) — fila loja×categoria ao longo da manhã
-    - cron: "0 9 * * 1-5"
 
 concurrency:
   group: scraper-rotativo-${{ github.workflow }}-${{ github.run_id }}
@@ -118,7 +115,7 @@ jobs:
           if [ -z "$LIMIT" ]; then LIMIT="2"; fi
           python -m scraper \
             --store "${{ matrix.store }}" \
-            --mode complete \
+            --mode incremental \
             --limit "$LIMIT" \
             --fresh \
             --category "${{ matrix.category }}"
@@ -141,15 +138,8 @@ jobs:
             exit 0
           fi
           COUNT=$(python -c "import json; print(len(json.load(open('$F'))))")
-          echo "OK: $F ($COUNT produtos)"
-          if [ "$COUNT" -eq 0 ]; then
-            if [ "$REQ" -eq 1 ]; then
-              echo "::error::Nenhum produto em $F"
-              exit 1
-            fi
-            echo "::warning::Nenhum produto em $F"
-            exit 0
-          fi
+          echo "OK: $F ($COUNT produtos nesta execucao)"
+          # Incremental: 0 produtos = nada novo/alterado (sucesso)
 
       - name: Importar no Supabase
         if: success()

@@ -47,11 +47,13 @@ from scraper.scraper.navigator import next_page, open_page, scroll_page, is_page
 from scraper.stores import kabum, pichau, terabyte
 from scraper.utils.api_client import send_products_to_api
 from scraper.utils.checkpoint import clear_checkpoint, load_checkpoint, save_checkpoint
-from scraper.utils.helpers import generate_product_id
+from scraper.utils.helpers import _normalize_product_link, generate_product_id
 from scraper.utils.json_saver import save_products
+from scraper.utils.listing_hash import listing_hash_from_card
 from scraper.utils.logger import setup_logger
 from scraper.utils.normalizer import extract_money_values, normalize_product
 from scraper.utils.run_stats import RunStats
+from scraper.utils.supabase_client import fetch_listing_index, is_configured as supabase_configured, upsert_products
 
 
 def _resolve_product_limit(product_limit: Optional[int]) -> Optional[int]:
@@ -130,11 +132,13 @@ def _choose_store(default: str = "kabum") -> str:
     return mapping[choice]
 
 
-def _choose_mode(default: str = "complete") -> str:
-    default_choice = "2" if default == "complete" else "1"
+def _choose_mode(default: str = "incremental") -> str:
+    default_map = {"simple": "1", "complete": "2", "incremental": "3"}
+    default_choice = default_map.get(default, "3")
     print("\n=== Modo ===")
-    print("1) Simples  — só vitrine (rápido, specs fracas)")
-    print("2) Completo — abre cada produto (recomendado)")
+    print("1) Simples      — só vitrine (rápido, sem PDP)")
+    print("2) Completo     — visita TODAS as PDPs (semanal/manual)")
+    print("3) Incremental  — PDP só se novo ou hash mudou (diário)")
     print("0) Sair")
 
     choice = input(f"Escolha [Enter = {default}]: ").strip() or default_choice
@@ -146,6 +150,8 @@ def _choose_mode(default: str = "complete") -> str:
         return "simple"
     if choice in ("2", "complete", "completo"):
         return "complete"
+    if choice in ("3", "incremental", "incr"):
+        return "incremental"
 
     print(f"Opção inválida. Usando {default}.")
     return default
@@ -187,12 +193,12 @@ def _interactive_run() -> None:
         raise SystemExit
 
     if shortcut == "1":
-        print("\n>> Teste rapido: Kabum | completo | 5 por categoria | do zero\n")
-        run_single_store("kabum", "complete", fresh=True, product_limit=5)
+        print("\n>> Teste rapido: Kabum | incremental | 5 por categoria | do zero\n")
+        run_single_store("kabum", "incremental", fresh=True, product_limit=5)
         return
 
     store = _choose_store("kabum")
-    mode = _choose_mode("complete")
+    mode = _choose_mode("incremental")
     limit = _choose_limit(5)
     fresh = _choose_fresh(True)
 
@@ -317,9 +323,11 @@ def _ci_mode() -> bool:
 
 def _effective_mode(store_name: str, mode: str) -> str:
     """
-    No CI, Pichau/Terabyte costumam bloquear PDP (Cloudflare/manutenção).
-    Coleta só listagem nessas lojas para caber no timeout do Actions.
+    Incremental nunca é forçado para simple (precisa de PDP em novos/alterados).
+    No CI, complete em Pichau/Terabyte pode cair para listagem (bloqueio datacenter).
     """
+    if mode == "incremental":
+        return mode
     if mode != "complete" or not _ci_mode():
         return mode
     raw = os.environ.get("SCRAPER_CI_LISTING_ONLY_STORES", "pichau,terabyte").strip()
@@ -333,6 +341,29 @@ def _effective_mode(store_name: str, mode: str) -> str:
         )
         return "simple"
     return mode
+
+
+def _needs_detail_page(mode: str) -> bool:
+    return mode in ("complete", "incremental")
+
+
+def _incremental_decision(
+    link: str,
+    listing_p: dict,
+    listing_index: dict,
+) -> str:
+    """
+    Retorna: 'new' | 'changed' | 'unchanged'.
+    Identificador estável = link normalizado (mesmo do upsert loja+link).
+    """
+    key = _normalize_product_link(link)
+    current_hash = listing_hash_from_card(listing_p, disponivel=True)
+    existing = listing_index.get(key)
+    if existing is None:
+        return "new"
+    if existing == current_hash:
+        return "unchanged"
+    return "changed"
 
 
 def _validate_store_json(store: str) -> Optional[str]:
@@ -477,7 +508,11 @@ def _parse_args():
         epilog="Sem argumentos: menu interativo. Atalho: python -m scraper ou .\\iniciar-scraper.ps1",
     )
     parser.add_argument("--store", choices=["kabum", "pichau", "terabyte", "all"])
-    parser.add_argument("--mode", choices=["simple", "complete"])
+    parser.add_argument(
+        "--mode",
+        choices=["simple", "complete", "incremental"],
+        help="simple=vitrine | complete=todas PDPs | incremental=PDP se novo/alterado (Supabase)",
+    )
     parser.add_argument(
         "--fresh",
         action="store_true",
@@ -525,6 +560,7 @@ def _append_simple_product(
     _attach_extracao_debug(base_record, mode, listing_p)
     normalized = normalize_product(base_record)
     normalized = _finalize_extracao_debug(base_record, normalized)
+    normalized["listing_hash"] = listing_hash_from_card(listing_p, disponivel=True)
     buffer_new.append(normalized)
     seen_global_links.add(link)
     stats.record_collected(normalized)
@@ -542,6 +578,7 @@ def _append_complete_product(
     buffer_new: list,
     seen_global_links: set,
     stats: RunStats,
+    listing_index: Optional[dict] = None,
 ) -> bool:
     details, retry_count = fetch_product_details_with_retry(
         detail_page,
@@ -572,10 +609,90 @@ def _append_complete_product(
     _attach_extracao_debug(base_record, mode, listing_p, details)
     normalized = normalize_product(base_record)
     normalized = _finalize_extracao_debug(base_record, normalized)
+    # Hash da listagem (não da PDP) — critério de skip na próxima execução incremental
+    normalized["listing_hash"] = listing_hash_from_card(listing_p, disponivel=True)
+    if listing_index is not None:
+        listing_index[_normalize_product_link(link)] = normalized["listing_hash"]
     buffer_new.append(normalized)
     seen_global_links.add(link)
     stats.record_collected(normalized)
     return True
+
+
+def _process_listing_item(
+    *,
+    mode: str,
+    store_name: str,
+    category_name: str,
+    listing_p: dict,
+    link: str,
+    tag: str,
+    detail_page,
+    store_module,
+    buffer_new: list,
+    seen_global_links: set,
+    stats: RunStats,
+    listing_index: dict,
+) -> bool:
+    """
+    Processa um card da vitrine conforme o modo.
+    Retorna True se o produto foi coletado (vai para buffer/Supabase).
+    """
+    base_record = apply_listing_to_base_record(
+        listing_p,
+        id=generate_product_id(store_name, link),
+        coletado_em=datetime.now().isoformat(timespec="seconds"),
+        loja=store_name,
+        categoria=category_name,
+    )
+
+    if mode == "simple":
+        return _append_simple_product(
+            base_record, listing_p, mode, buffer_new, seen_global_links, link, stats
+        )
+
+    if mode == "incremental":
+        decision = _incremental_decision(link, listing_p, listing_index)
+        if decision == "unchanged":
+            logging.info("Incremental skip (sem mudanca): %s", link)
+            seen_global_links.add(link)
+            stats.record_incremental_unchanged()
+            return False
+        if decision == "new":
+            stats.record_incremental_new()
+            logging.info("Incremental NOVO → PDP: %s", link)
+        else:
+            stats.record_incremental_changed()
+            logging.info("Incremental ALTERADO → PDP: %s", link)
+
+        return _append_complete_product(
+            detail_page,
+            store_module,
+            base_record,
+            listing_p,
+            link,
+            mode,
+            tag,
+            buffer_new,
+            seen_global_links,
+            stats,
+            listing_index=listing_index,
+        )
+
+    # complete: sempre PDP
+    return _append_complete_product(
+        detail_page,
+        store_module,
+        base_record,
+        listing_p,
+        link,
+        mode,
+        tag,
+        buffer_new,
+        seen_global_links,
+        stats,
+        listing_index=listing_index,
+    )
 
 
 def run_single_store(
@@ -631,13 +748,41 @@ def run_single_store(
         except Exception as e:
             logging.error(f"Erro ao enviar lote para API: {e}")
 
+        try:
+            upsert_products(buffer_new)
+        except Exception as e:
+            logging.error(f"Erro ao enviar lote para Supabase: {e}")
+
         all_data.extend(buffer_new)
         save_products(all_data, output_file)
         buffer_new = []
 
     browser = BrowserManager(store_name)
     listing_page = browser.get_page()
-    detail_page = listing_page.context.new_page() if mode == "complete" else None
+    detail_page = listing_page.context.new_page() if _needs_detail_page(mode) else None
+
+    listing_index: dict = {}
+    if mode == "incremental":
+        if not supabase_configured():
+            logging.error(
+                "Modo incremental exige Supabase (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY). "
+                "Abortando loja %s.",
+                store_name,
+            )
+            print(
+                f"[Erro] incremental sem Supabase configurado — loja {store_name} abortada.",
+                file=sys.stderr,
+            )
+            try:
+                browser.close()
+            except Exception:
+                pass
+            return
+        try:
+            listing_index = fetch_listing_index(store_name)
+        except Exception as e:
+            logging.error("Falha ao carregar índice Supabase: %s", e)
+            raise
 
     try:
         categories = CATEGORIES.get(store_name, {})
@@ -778,41 +923,22 @@ def run_single_store(
 
                         logging.info(f"scroll | item {idx:02d}")
 
-                        base_record = apply_listing_to_base_record(
-                            p,
-                            id=generate_product_id(store_name, link),
-                            coletado_em=datetime.now().isoformat(timespec="seconds"),
-                            loja=store_name,
-                            categoria=category_name,
-                        )
-
-                        if mode == "simple":
-                            if _append_simple_product(
-                                base_record,
-                                p,
-                                mode,
-                                buffer_new,
-                                seen_global_links,
-                                link,
-                                stats,
-                            ):
-                                collected_in_category += 1
-
-                        else:
-                            tag = f"{store_name}_{category_name}_scroll{passes:02d}_i{idx:02d}"
-                            if _append_complete_product(
-                                detail_page,
-                                store_module,
-                                base_record,
-                                p,
-                                link,
-                                mode,
-                                tag,
-                                buffer_new,
-                                seen_global_links,
-                                stats,
-                            ):
-                                collected_in_category += 1
+                        tag = f"{store_name}_{category_name}_scroll{passes:02d}_i{idx:02d}"
+                        if _process_listing_item(
+                            mode=mode,
+                            store_name=store_name,
+                            category_name=category_name,
+                            listing_p=p,
+                            link=link,
+                            tag=tag,
+                            detail_page=detail_page,
+                            store_module=store_module,
+                            buffer_new=buffer_new,
+                            seen_global_links=seen_global_links,
+                            stats=stats,
+                            listing_index=listing_index,
+                        ):
+                            collected_in_category += 1
 
                         if len(buffer_new) >= 10:
                             flush()
@@ -886,41 +1012,22 @@ def run_single_store(
                     if p.get("esgotado"):
                         continue
 
-                    base_record = apply_listing_to_base_record(
-                        p,
-                        id=generate_product_id(store_name, link),
-                        coletado_em=datetime.now().isoformat(timespec="seconds"),
-                        loja=store_name,
-                        categoria=category_name,
-                    )
-
-                    if mode == "simple":
-                        if _append_simple_product(
-                            base_record,
-                            p,
-                            mode,
-                            buffer_new,
-                            seen_global_links,
-                            link,
-                            stats,
-                        ):
-                            collected_in_category += 1
-
-                    else:
-                        tag = f"{store_name}_{category_name}_p{page_no:02d}_i{idx:02d}"
-                        if _append_complete_product(
-                            detail_page,
-                            store_module,
-                            base_record,
-                            p,
-                            link,
-                            mode,
-                            tag,
-                            buffer_new,
-                            seen_global_links,
-                            stats,
-                        ):
-                            collected_in_category += 1
+                    tag = f"{store_name}_{category_name}_p{page_no:02d}_i{idx:02d}"
+                    if _process_listing_item(
+                        mode=mode,
+                        store_name=store_name,
+                        category_name=category_name,
+                        listing_p=p,
+                        link=link,
+                        tag=tag,
+                        detail_page=detail_page,
+                        store_module=store_module,
+                        buffer_new=buffer_new,
+                        seen_global_links=seen_global_links,
+                        stats=stats,
+                        listing_index=listing_index,
+                    ):
+                        collected_in_category += 1
 
                     if len(buffer_new) >= 10:
                         flush()
@@ -948,6 +1055,10 @@ def run_single_store(
 
         flush()
         clear_checkpoint(checkpoint_file)
+
+        # Incremental pode não coletar nada (tudo sem mudança) — ainda gera JSON vazio
+        if not Path(output_file).exists():
+            save_products([], output_file)
 
     except KeyboardInterrupt:
         logging.warning("Interrompido pelo usuário (CTRL+C). Salvando o que foi coletado...")

@@ -22,6 +22,7 @@ create table if not exists public.produtos (
   marca text,
   modelo text,
   grupo_produto text,
+  listing_hash text,
   especificacoes_padronizadas jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -34,6 +35,7 @@ create index if not exists produtos_loja_idx on public.produtos (loja);
 create index if not exists produtos_categoria_idx on public.produtos (categoria);
 create index if not exists produtos_preco_idx on public.produtos (preco);
 create index if not exists produtos_grupo_idx on public.produtos (grupo_produto);
+create index if not exists produtos_listing_hash_idx on public.produtos (loja, listing_hash);
 create index if not exists produtos_specs_gin_idx
   on public.produtos using gin (especificacoes_padronizadas);
 
