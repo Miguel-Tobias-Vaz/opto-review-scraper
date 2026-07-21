@@ -96,7 +96,20 @@ def _is_missing_column(resp: requests.Response, column: str) -> bool:
     if resp.status_code != 400:
         return False
     text = (resp.text or "").lower()
-    return column.lower() in text and ("pgrst204" in text or "could not find" in text)
+    col = column.lower()
+    if col not in text:
+        return False
+    # PostgREST (PGRST204) ou Postgres direto (42703 / "does not exist")
+    return any(
+        marker in text
+        for marker in (
+            "pgrst204",
+            "could not find",
+            "42703",
+            "does not exist",
+            "undefined_column",
+        )
+    )
 
 
 def fetch_listing_index(loja: str) -> Dict[str, str]:
@@ -131,6 +144,8 @@ def fetch_listing_index(loja: str) -> Dict[str, str]:
                 "Usando fallback preco/disponivel."
             )
             select = "link,preco,preco_sem_desconto,disponivel,nome_limpo,nome_original"
+            offset = 0
+            index.clear()
             continue
         if resp.status_code not in (200, 206):
             raise RuntimeError(f"Supabase GET {resp.status_code}: {resp.text[:400]}")
