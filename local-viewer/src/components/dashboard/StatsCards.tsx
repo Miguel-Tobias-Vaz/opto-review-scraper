@@ -1,7 +1,8 @@
-import { Package, Tag, Store, ClipboardList, TrendingUp } from "lucide-react";
+import { Package, Tag, Store, ClipboardList, TrendingUp, GitCompare } from "lucide-react";
 import type { Produto } from "../../lib/supabase";
 import type { StoreInventory } from "../../lib/scraperApi";
 import { STORE_LABELS, num } from "../../lib/format";
+import { countMultiStoreGroups } from "./MultiStoreMatches";
 
 const CARD_COLORS = [
   { bg: "bg-accent-50 dark:bg-accent-900/20", fg: "text-accent-600 dark:text-accent-400" },
@@ -14,15 +15,17 @@ const CARD_COLORS = [
 interface StatsCardsProps {
   rows: Produto[];
   plan?: Record<string, StoreInventory>;
+  onMultiStoreClick?: () => void;
 }
 
-export function StatsCards({ rows, plan }: StatsCardsProps) {
+export function StatsCards({ rows, plan, onMultiStoreClick }: StatsCardsProps) {
   const byLoja: Record<string, number> = {};
   let comDesconto = 0;
   for (const row of rows) {
     byLoja[row.loja] = (byLoja[row.loja] || 0) + 1;
     if (row.tem_desconto) comDesconto += 1;
   }
+  const multiStore = countMultiStoreGroups(rows);
 
   const planStores = Object.values(plan ?? {});
   const planTotal = planStores.reduce((acc, s) => acc + (s.total_itens || 0), 0);
@@ -39,6 +42,7 @@ export function StatsCards({ rows, plan }: StatsCardsProps) {
     value: string;
     hint?: string | null;
     icon: typeof Package;
+    onClick?: () => void;
   }[] = [
     {
       label: "Produtos coletados",
@@ -47,6 +51,15 @@ export function StatsCards({ rows, plan }: StatsCardsProps) {
         ? `de ${num(planTotal)} — ${cobertura(rows.length, planTotal)}`
         : null,
       icon: Package,
+    },
+    {
+      label: "Em 2+ lojas",
+      value: num(multiStore),
+      hint: multiStore
+        ? "mesmo produto em Kabum, Pichau ou Terabyte"
+        : "nenhum match entre lojas",
+      icon: GitCompare,
+      onClick: onMultiStoreClick,
     },
   ];
 
@@ -83,10 +96,16 @@ export function StatsCards({ rows, plan }: StatsCardsProps) {
       {cards.map((card, i) => {
         const color = CARD_COLORS[i % CARD_COLORS.length];
         const Icon = card.icon;
+        const interactive = Boolean(card.onClick);
+        const TagName = interactive ? "button" : "div";
         return (
-          <div
+          <TagName
             key={card.label}
-            className="p-6 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm hover:shadow-md transition-shadow"
+            type={interactive ? "button" : undefined}
+            onClick={card.onClick}
+            className={`p-6 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm hover:shadow-md transition-shadow text-left ${
+              interactive ? "cursor-pointer focus:outline-none focus:ring-2 focus:ring-accent-500" : ""
+            }`}
           >
             <div className="flex items-center justify-between mb-4">
               <div className={`p-2 rounded-lg ${color.bg}`}>
@@ -105,7 +124,7 @@ export function StatsCards({ rows, plan }: StatsCardsProps) {
                 {card.hint}
               </p>
             )}
-          </div>
+          </TagName>
         );
       })}
     </div>

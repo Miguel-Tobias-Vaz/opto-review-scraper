@@ -42,6 +42,8 @@ interface ProductsTableProps {
   selected: Produto | null;
   onSelect: (row: Produto | null) => void;
   onReload: () => void;
+  multiStoreOnly?: boolean;
+  onMultiStoreOnlyChange?: (value: boolean) => void;
 }
 
 export function ProductsTable({
@@ -52,15 +54,26 @@ export function ProductsTable({
   selected,
   onSelect,
   onReload,
+  multiStoreOnly = false,
+  onMultiStoreOnlyChange,
 }: ProductsTableProps) {
   const [search, setSearch] = useState("");
   const [filterLoja, setFilterLoja] = useState("");
   const [filterCat, setFilterCat] = useState("");
-  const [sortKey, setSortKey] = useState<SortKey>("coletado_em");
+  const [sortKey, setSortKey] = useState<SortKey>(
+    multiStoreOnly ? "qtd_lojas" : "coletado_em"
+  );
   const [sortAsc, setSortAsc] = useState(false);
   const [page, setPage] = useState(1);
   const [wiping, setWiping] = useState(false);
   const [wipeMsg, setWipeMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (multiStoreOnly) {
+      setSortKey("qtd_lojas");
+      setSortAsc(false);
+    }
+  }, [multiStoreOnly]);
 
   const lojas = useMemo(
     () => [...new Set(rows.map((r) => r.loja).filter(Boolean))].sort(),
@@ -79,6 +92,7 @@ export function ProductsTable({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const result = rows.filter((row) => {
+      if (multiStoreOnly && (row.qtd_lojas ?? 1) < 2) return false;
       if (filterLoja && row.loja !== filterLoja) return false;
       const catLabel = row.categoria_display || row.categoria || "";
       if (filterCat && catLabel !== filterCat) return false;
@@ -119,12 +133,12 @@ export function ProductsTable({
       return 0;
     });
     return result;
-  }, [rows, search, filterLoja, filterCat, sortKey, sortAsc]);
+  }, [rows, search, filterLoja, filterCat, multiStoreOnly, sortKey, sortAsc]);
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   useEffect(() => {
     setPage(1);
-  }, [search, filterLoja, filterCat, sortKey, sortAsc]);
+  }, [search, filterLoja, filterCat, multiStoreOnly, sortKey, sortAsc]);
   useEffect(() => {
     if (page > pageCount) setPage(pageCount);
   }, [page, pageCount]);
@@ -202,10 +216,22 @@ export function ProductsTable({
           ))}
         </select>
         <button
+          onClick={() => onMultiStoreOnlyChange?.(!multiStoreOnly)}
+          title="Mostra só produtos encontrados em 2 ou mais lojas"
+          className={`rounded-lg border px-3 py-2 text-sm transition-colors ${
+            multiStoreOnly
+              ? "border-accent-500 bg-accent-50 dark:bg-accent-900/30 text-accent-700 dark:text-accent-300"
+              : "border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100"
+          }`}
+        >
+          2+ lojas
+        </button>
+        <button
           onClick={() => {
             setSearch("");
             setFilterLoja("");
             setFilterCat("");
+            onMultiStoreOnlyChange?.(false);
             onSelect(null);
           }}
           className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-3 py-2 text-sm text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100 transition-colors"

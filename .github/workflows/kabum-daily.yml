@@ -1,12 +1,14 @@
 # Kabum diário — modo incremental (Supabase = fonte da verdade).
-# PDP só para produtos novos ou com hash (nome/preço/disponibilidade) alterado.
+# Duas janelas por dia, categorias diferentes, para caber no timeout do Actions.
 
 name: Kabum diário (incremental)
 
 on:
   schedule:
-    # Todos os dias 06:00 BRT (09:00 UTC)
+    # 06:00 BRT (09:00 UTC) — periféricos
     - cron: "0 9 * * *"
+    # 18:00 BRT (21:00 UTC) — hardware
+    - cron: "0 21 * * *"
   workflow_dispatch:
     inputs:
       limit:
@@ -26,13 +28,14 @@ on:
         default: incremental
 
 concurrency:
-  group: kabum-daily
+  # Manhã e noite não se cancelam; manuais isolados por categoria
+  group: kabum-daily-${{ github.event.schedule || github.event.inputs.category || 'manual' }}
   cancel-in-progress: false
 
 jobs:
   scrape-kabum:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 360
 
     env:
       SCRAPER_CI: "1"
@@ -63,11 +66,36 @@ jobs:
           playwright install chromium --with-deps
 
       - name: Scraper Kabum
+        id: scrape
         run: |
           MODE="${{ github.event.inputs.mode || 'incremental' }}"
           LIMIT="${{ github.event.inputs.limit || '0' }}"
-          CAT="${{ github.event.inputs.category || '' }}"
           if [ -z "$LIMIT" ]; then LIMIT="0"; fi
+
+          # Agenda: fatia automática por horário. Manual: usa input (vazio = todas).
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            case "${{ github.event.schedule }}" in
+              "0 9 * * *")
+                CAT="teclado,fone_de_ouvido,mouse,monitores"
+                WAVE="perifericos"
+                ;;
+              "0 21 * * *")
+                CAT="processadores,placa_mae,memorias,placa_de_video,ssd,fonte"
+                WAVE="hardware"
+                ;;
+              *)
+                CAT=""
+                WAVE="todas"
+                ;;
+            esac
+          else
+            CAT="${{ github.event.inputs.category || '' }}"
+            WAVE="${CAT:-todas}"
+          fi
+
+          echo "wave=$WAVE" >> "$GITHUB_OUTPUT"
+          echo "Categorias: ${CAT:-todas}"
+
           CMD=(python -m scraper --store kabum --mode "$MODE" --limit "$LIMIT" --fresh)
           if [ -n "$CAT" ]; then
             CMD+=(--category "$CAT")
@@ -78,7 +106,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: produtos-kabum-${{ github.run_number }}
+          name: produtos-kabum-${{ steps.scrape.outputs.wave || 'run' }}-${{ github.run_number }}
           path: scraper/data/produtos_kabum.json
           if-no-files-found: warn
           retention-days: 7
@@ -87,7 +115,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: log-kabum-${{ github.run_number }}
+          name: log-kabum-${{ steps.scrape.outputs.wave || 'run' }}-${{ github.run_number }}
           path: scraper/logs/scraper_kabum.log
           if-no-files-found: ignore
           retention-days: 7
@@ -96,7 +124,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: debug-kabum-${{ github.run_number }}
+          name: debug-kabum-${{ steps.scrape.outputs.wave || 'run' }}-${{ github.run_number }}
           path: scraper/logs/debug/
           if-no-files-found: ignore
           retention-days: 7

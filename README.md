@@ -141,7 +141,11 @@ Repo **público** = minutos ilimitados.
 Secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, opcionalmente
 `SCRAPER_API_URL`, `SCRAPER_API_KEY` e `SCRAPER_PROXY_URL`.
 
-CI roda Kabum. Pichau/Terabyte ficam no PC local (anti-bot + perfil persistente).
+CI roda Kabum **2× por dia** (categorias diferentes):
+- **06:00 BRT** — periféricos (`teclado`, `fone_de_ouvido`, `mouse`, `monitores`)
+- **18:00 BRT** — hardware (`processadores`, `placa_mae`, `memorias`, `placa_de_video`, `ssd`, `fonte`)
+
+Timeout por execução: **6h**. Pichau/Terabyte ficam no PC local (anti-bot + perfil persistente).
 Para experimentar essas lojas no Actions, configure o proxy opcional; os
 workflows usam pelo menos 2 tentativas por PDP.
 

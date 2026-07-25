@@ -6,6 +6,7 @@ import {
   RecentActivity,
   CategoryBars,
 } from "./components/dashboard/RecentActivity";
+import { MultiStoreMatches } from "./components/dashboard/MultiStoreMatches";
 import { ProductsTable } from "./components/products/ProductsTable";
 import { ScraperPanel } from "./components/scraper/ScraperPanel";
 import { InventoryPlan } from "./components/scraper/InventoryPlan";
@@ -35,6 +36,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [dataWarning, setDataWarning] = useState<string | null>(null);
   const [selected, setSelected] = useState<Produto | null>(null);
+  const [filterMultiStore, setFilterMultiStore] = useState(false);
   const [scraperStatus, setScraperStatus] = useState<ScraperStatus | null>(null);
   const [apiOffline, setApiOffline] = useState(false);
 
@@ -81,6 +83,12 @@ export default function App() {
     setWasRunning(running);
   }, [scraperStatus?.running, wasRunning, loadData]);
 
+  function openMultiStoreProducts(row?: Produto | null) {
+    setFilterMultiStore(true);
+    setSelected(row ?? null);
+    setPage("produtos");
+  }
+
   const { title, subtitle } = PAGE_TITLES[page];
 
   return (
@@ -91,6 +99,7 @@ export default function App() {
           onNavigate={(p) => {
             setPage(p);
             setSelected(null);
+            if (p !== "produtos") setFilterMultiStore(false);
           }}
           scraperRunning={scraperStatus?.running ?? false}
         />
@@ -129,12 +138,22 @@ export default function App() {
                   {error}
                 </div>
               )}
-              <StatsCards rows={rows} plan={scraperStatus?.inventory} />
+              <StatsCards
+                rows={rows}
+                plan={scraperStatus?.inventory}
+                onMultiStoreClick={() => openMultiStoreProducts()}
+              />
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
                 <div className="lg:col-span-2 space-y-8">
+                  <MultiStoreMatches
+                    rows={rows}
+                    onOpen={() => openMultiStoreProducts()}
+                    onSelect={(row) => openMultiStoreProducts(row)}
+                  />
                   <RecentActivity
                     rows={rows}
                     onSelect={(row) => {
+                      setFilterMultiStore(false);
                       setSelected(row);
                       setPage("produtos");
                     }}
@@ -155,6 +174,8 @@ export default function App() {
               selected={selected}
               onSelect={setSelected}
               onReload={loadData}
+              multiStoreOnly={filterMultiStore}
+              onMultiStoreOnlyChange={setFilterMultiStore}
             />
           )}
 
