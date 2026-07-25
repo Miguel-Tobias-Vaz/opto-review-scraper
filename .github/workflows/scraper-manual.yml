@@ -1,12 +1,19 @@
-# Disparo manual — Kabum (teste rápido ou refresh completo).
+# Disparo manual — qualquer loja (Pichau/Terabyte podem exigir proxy).
 # Agendamento diário: kabum-daily.yml
-# Pichau / Terabyte: scripts/run_local_incremental.ps1 no PC
 
-name: Scraper manual (Kabum)
+name: Scraper manual
 
 on:
   workflow_dispatch:
     inputs:
+      store:
+        description: Loja
+        type: choice
+        options:
+          - kabum
+          - pichau
+          - terabyte
+        default: kabum
       mode:
         description: Modo
         type: choice
@@ -25,7 +32,7 @@ on:
         default: "mouse"
 
 concurrency:
-  group: kabum-manual
+  group: scraper-manual-${{ github.event.inputs.store }}
   cancel-in-progress: true
 
 jobs:
@@ -36,8 +43,10 @@ jobs:
       SCRAPER_CI: "1"
       SCRAPER_HEADLESS: "1"
       SCRAPER_PAGE_TIMEOUT_MS: "90000"
-      SCRAPER_PDP_MAX_ATTEMPTS: "1"
+      SCRAPER_PDP_MAX_ATTEMPTS: "2"
       SCRAPER_CF_WAIT_SECONDS: "20"
+      # Opcional: cadastre SCRAPER_PROXY_URL nos Secrets para usar proxy no CI.
+      SCRAPER_PROXY_URL: ${{ secrets.SCRAPER_PROXY_URL }}
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       API_URL: ${{ secrets.SCRAPER_API_URL }}
@@ -56,26 +65,27 @@ jobs:
           playwright install chromium --with-deps
       - name: Executar scraper
         run: |
+          STORE="${{ github.event.inputs.store }}"
           MODE="${{ github.event.inputs.mode }}"
           LIMIT="${{ github.event.inputs.limit }}"
           CAT="${{ github.event.inputs.category }}"
           if [ -z "$LIMIT" ]; then LIMIT="2"; fi
-          CMD=(python -m scraper --store kabum --mode "$MODE" --limit "$LIMIT" --fresh)
+          CMD=(python -m scraper --store "$STORE" --mode "$MODE" --limit "$LIMIT" --fresh)
           if [ -n "$CAT" ]; then CMD+=(--category "$CAT"); fi
           "${CMD[@]}"
       - name: Publicar JSON
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: produtos-kabum-manual-${{ github.run_number }}
-          path: scraper/data/produtos_kabum.json
+          name: produtos-${{ github.event.inputs.store }}-manual-${{ github.run_number }}
+          path: scraper/data/produtos_${{ github.event.inputs.store }}.json
           if-no-files-found: warn
           retention-days: 7
       - name: Publicar log
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: log-kabum-manual-${{ github.run_number }}
-          path: scraper/logs/scraper_kabum.log
+          name: log-${{ github.event.inputs.store }}-manual-${{ github.run_number }}
+          path: scraper/logs/scraper_${{ github.event.inputs.store }}.log
           if-no-files-found: ignore
           retention-days: 7

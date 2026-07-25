@@ -18,7 +18,6 @@ import re
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
-
 CORE_KEYS = ("link", "imagem_url", "nome", "preco", "preco_sem_desconto")
 
 _CATEGORY_SLUGS = frozenset(

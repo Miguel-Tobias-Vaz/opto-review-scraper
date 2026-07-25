@@ -1,31 +1,24 @@
 """Ponto de entrada do scraper OPTO Review."""
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
-_REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
-
-REPO_ROOT = str(_REPO_ROOT)
-
 import argparse
-import json
 import logging
 import os
-import subprocess
+import sys
 from datetime import datetime
+from pathlib import Path
 from typing import Optional, Set
 
+from scraper.browser import (
+    BrowserManager,
+    is_page_unavailable,
+    open_page,
+)
 from scraper.config.categories import CATEGORIES
 from scraper.config.settings import (
     DEFAULT_PRODUCTS_PER_CATEGORY,
     EXTRACTION_DEBUG,
     MAX_PAGES_BY_STORE,
-    MAX_PRODUCTS_PER_PAGE,
-    MAX_SCROLL_PASSES,
-    SCROLL_STALL_LIMIT,
     TEST_MAX_PAGES_BY_STORE,
     TEST_MODE,
     TEST_PRODUCT_LIMIT,
@@ -34,27 +27,22 @@ from scraper.config.settings import (
     get_store_log_file,
     get_store_output_file,
 )
+from scraper.crawlers import CrawlContext, crawl_paginated, crawl_scroll
 from scraper.extractors.pdp_fetch import fetch_product_details_with_retry
-from scraper.modes.inventory import run_inventory
-from scraper.extractors.product_list import extract_product_cards
 from scraper.extractors.product_record import (
     apply_listing_to_base_record,
     has_minimal_product_fields,
     merge_detail_into_base_record,
 )
-from scraper.browser import (
-    BrowserManager,
-    is_page_unavailable,
-    next_page,
-    open_page,
-    random_delay,
-    random_mouse_move,
-    random_scroll,
-    scroll_page,
+from scraper.modes.inventory import run_inventory
+from scraper.runner import (
+    ci_mode,
+    run_all_stores,
+    run_stores_in_parallel,
 )
 from scraper.stores import kabum, pichau, terabyte
 from scraper.utils.api_client import send_products_to_api
-from scraper.utils.checkpoint import clear_checkpoint, load_checkpoint, save_checkpoint
+from scraper.utils.checkpoint import clear_checkpoint, load_checkpoint
 from scraper.utils.helpers import _normalize_product_link, generate_product_id
 from scraper.utils.json_saver import save_products
 from scraper.utils.listing_hash import listing_hash_from_card
@@ -63,9 +51,11 @@ from scraper.utils.normalizer import extract_money_values, normalize_product
 from scraper.utils.run_stats import RunStats
 from scraper.utils.supabase_client import (
     fetch_listing_index,
-    is_configured as supabase_configured,
     mark_missing_unavailable,
     upsert_products,
+)
+from scraper.utils.supabase_client import (
+    is_configured as supabase_configured,
 )
 
 
@@ -79,13 +69,6 @@ def _resolve_product_limit(product_limit: Optional[int]) -> Optional[int]:
     if TEST_MODE:
         return None if TEST_PRODUCT_LIMIT == 0 else TEST_PRODUCT_LIMIT
     return DEFAULT_PRODUCTS_PER_CATEGORY
-
-
-def _env_with_repo_pythonpath():
-    env = os.environ.copy()
-    prev = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = REPO_ROOT + (os.pathsep + prev if prev else "")
-    return env
 
 
 def _preflight() -> None:
@@ -228,7 +211,9 @@ def _interactive_run() -> None:
     fresh = _choose_fresh(True)
 
     if store == "all":
-        _run_all_stores_in_parallel(mode, fresh=fresh, product_limit=limit)
+        run_all_stores(
+            mode, run_store=run_single_store, fresh=fresh, product_limit=limit
+        )
         return
 
     run_single_store(store, mode, fresh=fresh, product_limit=limit)
@@ -280,17 +265,6 @@ STORE_ADAPTERS = {
 }
 
 
-def _load_existing(path: str):
-    if not os.path.exists(path):
-        return []
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
-
-
 def _ask_resume_checkpoint(checkpoint):
     if not sys.stdin.isatty():
         logging.info("Sem terminal interativo — checkpoint ignorado (use --fresh no CI).")
@@ -316,36 +290,6 @@ def _get_max_pages_for_store(store_name: str, limited: bool) -> int:
     return MAX_PAGES_BY_STORE.get(store_name, 200)
 
 
-def _build_child_cmd(
-    store: str,
-    mode: str,
-    fresh: bool,
-    category_filter: Optional[Set[str]],
-    product_limit: Optional[int],
-) -> list:
-    python_executable = sys.executable
-    cmd = [
-        python_executable,
-        "-m",
-        "scraper.main",
-        "--store",
-        store,
-        "--mode",
-        mode,
-    ]
-    if fresh:
-        cmd.append("--fresh")
-    if category_filter:
-        cmd.extend(["--category", ",".join(sorted(category_filter))])
-    if product_limit is not None:
-        cmd.extend(["--limit", str(product_limit)])
-    return cmd
-
-
-def _ci_mode() -> bool:
-    return os.environ.get("SCRAPER_CI", "").strip().lower() in ("1", "true", "yes")
-
-
 def _effective_mode(store_name: str, mode: str) -> str:
     """
     Incremental nunca é forçado para simple (precisa de PDP em novos/alterados).
@@ -353,7 +297,7 @@ def _effective_mode(store_name: str, mode: str) -> str:
     """
     if mode == "incremental":
         return mode
-    if mode != "complete" or not _ci_mode():
+    if mode != "complete" or not ci_mode():
         return mode
     raw = os.environ.get("SCRAPER_CI_LISTING_ONLY_STORES", "pichau,terabyte").strip()
     if raw.lower() in ("", "0", "none", "false", "no"):
@@ -390,142 +334,6 @@ def _incremental_decision(
     if existing == current_hash:
         return "unchanged"
     return "changed"
-
-
-def _validate_store_json(store: str) -> Optional[str]:
-    """None = ok; string = motivo da falha."""
-    path = Path(get_store_output_file(store))
-    if not path.exists():
-        return "arquivo JSON não gerado"
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return "JSON inválido"
-    if not isinstance(data, list) or not data:
-        return "nenhum produto coletado"
-    return None
-
-
-def _exit_if_stores_failed(stores: list, exit_codes: dict) -> None:
-    problems = []
-    for store in stores:
-        code = exit_codes.get(store)
-        if code not in (0, None):
-            problems.append(f"{store}: processo encerrou com código {code}")
-            continue
-        json_err = _validate_store_json(store)
-        if json_err:
-            problems.append(f"{store}: {json_err}")
-    if problems:
-        print("\n=== ERROS POR LOJA ===", file=sys.stderr)
-        for p in problems:
-            print(f"- {p}", file=sys.stderr)
-        sys.exit(1)
-
-
-def _run_stores_sequential(
-    stores: list,
-    mode: str,
-    fresh: bool = False,
-    category_filter: Optional[Set[str]] = None,
-    product_limit: Optional[int] = None,
-):
-    print("\n=== EXECUÇÃO SEQUENCIAL POR LOJA ===")
-    print(f"Ordem: {', '.join(stores)}")
-    if _ci_mode():
-        print("(modo CI: uma loja por vez — evita falta de memória com 3 Chromium)\n")
-
-    exit_codes = {}
-    for store in stores:
-        print(f"\n--- Iniciando {store} ---")
-        run_single_store(
-            store,
-            mode,
-            fresh=fresh,
-            category_filter=category_filter,
-            product_limit=product_limit,
-        )
-        err = _validate_store_json(store)
-        exit_codes[store] = 0 if err is None else 1
-        if err:
-            print(f"{store}: {err}", file=sys.stderr)
-        else:
-            print(f"{store}: OK")
-
-    print("\nResumo final:")
-    for store, code in exit_codes.items():
-        print(f"- {store}: {code}")
-
-    _exit_if_stores_failed(stores, exit_codes)
-
-
-def _run_stores_in_parallel(
-    stores: list,
-    mode: str,
-    fresh: bool = False,
-    category_filter: Optional[Set[str]] = None,
-    product_limit: Optional[int] = None,
-):
-    processes = []
-
-    print("\n=== EXECUÇÃO PARALELA POR LOJA ===")
-    print(f"Será iniciado 1 processo por loja ({len(stores)}):")
-    for s in stores:
-        print(f"- {s}")
-    print()
-
-    for store in stores:
-        cmd = _build_child_cmd(store, mode, fresh, category_filter, product_limit)
-        process = subprocess.Popen(
-            cmd,
-            cwd=REPO_ROOT,
-            env=_env_with_repo_pythonpath(),
-        )
-        processes.append((store, process))
-        print(f"Processo iniciado para {store} | PID={process.pid}")
-
-    print(f"\nAguardando finalização dos {len(stores)} processos...\n")
-
-    exit_codes = {}
-    for store, process in processes:
-        process.wait()
-        exit_codes[store] = process.returncode
-        print(f"{store} finalizado com código {process.returncode}")
-
-    print("\nResumo final:")
-    for store, code in exit_codes.items():
-        print(f"- {store}: {code}")
-
-    print("\nArquivos esperados:")
-    for store in stores:
-        print(f"- data/produtos_{store}.json")
-
-    _exit_if_stores_failed(stores, exit_codes)
-
-
-def _run_all_stores_in_parallel(
-    mode: str,
-    fresh: bool = False,
-    category_filter: Optional[Set[str]] = None,
-    product_limit: Optional[int] = None,
-):
-    stores = ["kabum", "pichau", "terabyte"]
-    if _ci_mode():
-        _run_stores_sequential(
-            stores,
-            mode,
-            fresh=fresh,
-            category_filter=category_filter,
-            product_limit=product_limit,
-        )
-    else:
-        _run_stores_in_parallel(
-            stores,
-            mode,
-            fresh=fresh,
-            category_filter=category_filter,
-            product_limit=product_limit,
-        )
 
 
 def _parse_args():
@@ -880,7 +688,6 @@ def run_single_store(
                 continue
 
             logging.info(f"--- Categoria: {category_name} ---")
-            collected_in_category = 0
             seen_in_category: set[str] = set()
 
             open_page(listing_page, url, tag=f"{store_name}_{category_name}")
@@ -902,13 +709,41 @@ def run_single_store(
                     break
                 continue
 
-            # ==========================================
-            # TERABYTE: infinite scroll
-            # ==========================================
-            if store_name == "terabyte":
-                stall = 0
-                last_visible = 0
+            def process_card(product, link, tag, seen_links):
+                collected = _process_listing_item(
+                    mode=mode,
+                    store_name=store_name,
+                    category_name=category_name,
+                    listing_p=product,
+                    link=link,
+                    tag=tag,
+                    detail_page=detail_page,
+                    store_module=store_module,
+                    buffer_new=buffer_new,
+                    seen_links=seen_links,
+                    stats=stats,
+                    listing_index=listing_index,
+                )
+                if len(buffer_new) >= 10:
+                    flush()
+                return collected
 
+            crawl_context = CrawlContext(
+                store_name=store_name,
+                category_name=category_name,
+                mode=mode,
+                listing_page=listing_page,
+                store_module=store_module,
+                checkpoint_file=checkpoint_file,
+                product_limit=limit,
+                process_card=process_card,
+                flush=flush,
+                collected_total=lambda: len(all_data) + len(buffer_new),
+                seen_for_reconcile=seen_for_reconcile,
+                seen_in_category=seen_in_category,
+            )
+
+            if store_name == "terabyte":
                 start_pass = 1
                 if (
                     resume_from_checkpoint
@@ -918,91 +753,9 @@ def run_single_store(
                     and checkpoint.get("scroll_pass")
                 ):
                     start_pass = int(checkpoint["scroll_pass"])
-
-                passes = start_pass - 1
-
-                while passes < MAX_SCROLL_PASSES and stall < SCROLL_STALL_LIMIT:
-                    if limit is not None and collected_in_category >= limit:
-                        logging.info(
-                            f"Limite atingiu {limit} itens na categoria {category_name}."
-                        )
-                        break
-
-                    passes += 1
-                    logging.info(f"Terabyte scroll-pass {passes:02d}")
-
-                    save_checkpoint(
-                        checkpoint_file=checkpoint_file,
-                        store_name=store_name,
-                        category_name=category_name,
-                        mode=mode,
-                        page_no=None,
-                        scroll_pass=passes,
-                        collected_count=len(all_data) + len(buffer_new),
-                    )
-
-                    random_mouse_move(listing_page)
-                    random_scroll(listing_page)
-                    scroll_page(listing_page)
-                    random_delay()
-
-                    products = extract_product_cards(
-                        listing_page,
-                        store_module=store_module,
-                        max_items=None,
-                    )
-
-                    visible = len(products)
-                    logging.info(f"Produtos visíveis no DOM: {visible}")
-
-                    if visible <= last_visible:
-                        stall += 1
-                    else:
-                        stall = 0
-                    last_visible = visible
-
-                    for idx, p in enumerate(products, start=1):
-                        if limit is not None and collected_in_category >= limit:
-                            break
-
-                        link = p.get("link")
-                        if not link:
-                            continue
-
-                        if link in seen_in_category:
-                            continue
-                        seen_in_category.add(link)
-                        seen_for_reconcile.add(_normalize_product_link(link))
-
-                        logging.info(f"scroll | item {idx:02d}")
-
-                        tag = f"{store_name}_{category_name}_scroll{passes:02d}_i{idx:02d}"
-                        if _process_listing_item(
-                            mode=mode,
-                            store_name=store_name,
-                            category_name=category_name,
-                            listing_p=p,
-                            link=link,
-                            tag=tag,
-                            detail_page=detail_page,
-                            store_module=store_module,
-                            buffer_new=buffer_new,
-                            seen_links=seen_in_category,
-                            stats=stats,
-                            listing_index=listing_index,
-                        ):
-                            collected_in_category += 1
-
-                        if len(buffer_new) >= 10:
-                            flush()
-
-                    flush()
-
+                crawl_scroll(crawl_context, start_pass=start_pass)
                 continue
 
-            # ==========================================
-            # KABUM / PICHAU: paginação normal
-            # ==========================================
             start_page = 1
             if (
                 resume_from_checkpoint
@@ -1012,98 +765,11 @@ def run_single_store(
                 and checkpoint.get("page_no")
             ):
                 start_page = int(checkpoint["page_no"])
-
-            page_no = start_page
-
-            while page_no <= max_pages_for_store:
-                if limit is not None and collected_in_category >= limit:
-                    logging.info(
-                        f"Limite atingiu {limit} itens na categoria {category_name}."
-                    )
-                    break
-
-                logging.info(f"Listagem: pág {page_no:02d}")
-
-                save_checkpoint(
-                    checkpoint_file=checkpoint_file,
-                    store_name=store_name,
-                    category_name=category_name,
-                    mode=mode,
-                    page_no=page_no,
-                    scroll_pass=None,
-                    collected_count=len(all_data) + len(buffer_new),
-                )
-
-                random_mouse_move(listing_page)
-                random_scroll(listing_page)
-                scroll_page(listing_page)
-                random_delay()
-
-                products = extract_product_cards(
-                    listing_page,
-                    store_module=store_module,
-                    max_items=MAX_PRODUCTS_PER_PAGE,
-                )
-
-                if not products:
-                    logging.warning("Nenhum produto encontrado na página. Possível seletor errado/bloqueio.")
-                    break
-
-                for idx, p in enumerate(products, start=1):
-                    if limit is not None and collected_in_category >= limit:
-                        break
-
-                    logging.info(f"pág {page_no:02d} | item {idx:02d}")
-
-                    link = p.get("link")
-                    if not link:
-                        continue
-
-                    if link in seen_in_category:
-                        continue
-                    seen_in_category.add(link)
-                    seen_for_reconcile.add(_normalize_product_link(link))
-
-                    tag = f"{store_name}_{category_name}_p{page_no:02d}_i{idx:02d}"
-                    if _process_listing_item(
-                        mode=mode,
-                        store_name=store_name,
-                        category_name=category_name,
-                        listing_p=p,
-                        link=link,
-                        tag=tag,
-                        detail_page=detail_page,
-                        store_module=store_module,
-                        buffer_new=buffer_new,
-                        seen_links=seen_in_category,
-                        stats=stats,
-                        listing_index=listing_index,
-                    ):
-                        collected_in_category += 1
-
-                    if len(buffer_new) >= 10:
-                        flush()
-
-                if limit is not None and collected_in_category >= limit:
-                    flush()
-                    logging.info(
-                        f"Limite atingiu {limit} itens na categoria {category_name}."
-                    )
-                    break
-
-                if page_no >= max_pages_for_store:
-                    logging.info(
-                        f"Limite de páginas atingido para {store_name}: {max_pages_for_store}"
-                    )
-                    break
-
-                if not next_page(listing_page, store_module=store_module, current_page_no=page_no):
-                    break
-
-                page_no += 1
-                random_delay()
-
-            flush()
+            crawl_paginated(
+                crawl_context,
+                max_pages=max_pages_for_store,
+                start_page=start_page,
+            )
 
         flush()
         clear_checkpoint(checkpoint_file)
@@ -1164,7 +830,7 @@ def main():
         if not args.mode:
             print("--mode é obrigatório ao usar --parallel-stores", file=sys.stderr)
             sys.exit(2)
-        _run_stores_in_parallel(
+        run_stores_in_parallel(
             args.parallel_stores,
             args.mode,
             fresh=args.fresh,
@@ -1175,8 +841,9 @@ def main():
 
     if args.store and args.mode:
         if args.store == "all":
-            _run_all_stores_in_parallel(
+            run_all_stores(
                 args.mode,
+                run_store=run_single_store,
                 fresh=args.fresh,
                 category_filter=category_filter,
                 product_limit=args.limit,

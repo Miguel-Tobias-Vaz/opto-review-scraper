@@ -9,11 +9,12 @@ Campos principais do normalizer enxuto:
   imagem_url                  -> produtos.imagem_url
   marca, modelo, especificacoes_padronizadas (opcional; filtrado para chaves de recomendação quando há `especificacoes`)
 """
-from pathlib import Path
-from dotenv import load_dotenv
-import os
-import requests
 import logging
+import os
+from pathlib import Path
+
+import requests
+from dotenv import load_dotenv
 
 logger = logging.getLogger(__name__)
 

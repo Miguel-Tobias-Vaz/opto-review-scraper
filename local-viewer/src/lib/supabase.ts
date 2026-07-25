@@ -102,18 +102,42 @@ export function attachLojaCounts(rows: Produto[]): Produto[] {
 export async function fetchProdutos(): Promise<{
   rows: Produto[];
   error: string | null;
+  warning: string | null;
 }> {
   const sb = getSupabase();
   if (!sb) {
-    return { rows: [], error: getConfigError() };
+    return { rows: [], error: getConfigError(), warning: null };
   }
-  const { data, error } = await sb
-    .from("produtos")
-    .select("*")
-    .order("coletado_em", { ascending: false })
-    .limit(2000);
-  if (error) return { rows: [], error: error.message };
-  return { rows: attachLojaCounts((data as Produto[]) || []), error: null };
+
+  const pageSize = 1000;
+  const maxRows = 20_000;
+  const rows: Produto[] = [];
+  let total: number | null = null;
+
+  for (let from = 0; from < maxRows; from += pageSize) {
+    const to = Math.min(from + pageSize - 1, maxRows - 1);
+    const { data, error, count } = await sb
+      .from("produtos")
+      .select("*", { count: from === 0 ? "exact" : undefined })
+      .order("coletado_em", { ascending: false })
+      .order("id", { ascending: true })
+      .range(from, to);
+
+    if (error) return { rows: [], error: error.message, warning: null };
+    if (from === 0) total = count;
+
+    const batch = (data as Produto[]) || [];
+    rows.push(...batch);
+    if (batch.length < pageSize) break;
+  }
+
+  const warning =
+    total != null && total > rows.length
+      ? `O Supabase tem ${total.toLocaleString("pt-BR")} produtos; ` +
+        `o dashboard carregou o limite de ${rows.length.toLocaleString("pt-BR")}.`
+      : null;
+
+  return { rows: attachLojaCounts(rows), error: null, warning };
 }
 
 /** Apaga todos os produtos via API local (usa service_role só no server.py). */

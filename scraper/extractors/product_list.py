@@ -3,11 +3,11 @@ import os
 import re
 import time
 from typing import Optional
-from urllib.parse import unquote, urlparse, urljoin
+from urllib.parse import unquote, urljoin, urlparse
 
-from scraper.extractors.product_record import is_valid_product_link
 from scraper.browser.navigator import _dump_debug, is_page_unavailable
-from scraper.utils.helpers import normalize_name, clean_price
+from scraper.extractors.product_record import is_valid_product_link
+from scraper.utils.helpers import clean_price, normalize_name
 from scraper.utils.normalizer import _strip_parcelamento_do_texto
 
 # Variações comuns em listagens (Terabyte/Kabum)

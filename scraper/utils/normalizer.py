@@ -3,13 +3,12 @@ from typing import Optional
 
 from scraper.config.categories import CATEGORY_DISPLAY_NAMES
 from scraper.config.recommendation_specs import recommendation_keys_for_category
+from scraper.utils.product_group import compute_grupo_produto
 from scraper.utils.spec_inference import (
     apply_title_precedence,
     merge_specs_from_product_title,
 )
 from scraper.utils.spec_value_normalize import canonicalize_recommendation_specs
-from scraper.utils.product_group import compute_grupo_produto
-
 
 BRANDS = [
     # Hardware (nomes longos primeiro — guess_brand ordena por tamanho)

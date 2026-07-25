@@ -1,11 +1,12 @@
 import os
 from pathlib import Path
+
 from playwright.sync_api import sync_playwright
 
 from scraper.config.settings import (
     HEADLESS,
-    SLOW_MO,
     PAGE_TIMEOUT,
+    SLOW_MO,
     random_user_agent,
 )
 
@@ -83,6 +84,11 @@ class BrowserManager:
             profile_dir = profiles_root / profile_name
             profile_dir.mkdir(parents=True, exist_ok=True)
 
+            persistent_kwargs = dict(_CONTEXT_KWARGS)
+            proxy_url = os.environ.get("SCRAPER_PROXY_URL", "").strip()
+            if proxy_url:
+                persistent_kwargs["proxy"] = {"server": proxy_url}
+
             self.context = self.playwright.chromium.launch_persistent_context(
                 user_data_dir=str(profile_dir),
                 headless=HEADLESS,
@@ -90,7 +96,7 @@ class BrowserManager:
                 args=[*_CHROMIUM_ARGS, "--start-maximized"],
                 viewport=None,
                 user_agent=ua,
-                **_CONTEXT_KWARGS,
+                **persistent_kwargs,
             )
             _apply_stealth(self.context)
 

@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { ExternalLink, Trash2, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { ChevronLeft, ChevronRight, ExternalLink, Trash2, X } from "lucide-react";
 import type { Produto } from "../../lib/supabase";
 import { wipeProdutos } from "../../lib/supabase";
 import {
@@ -38,6 +38,7 @@ interface ProductsTableProps {
   rows: Produto[];
   loading: boolean;
   error: string | null;
+  warning: string | null;
   selected: Produto | null;
   onSelect: (row: Produto | null) => void;
   onReload: () => void;
@@ -47,6 +48,7 @@ export function ProductsTable({
   rows,
   loading,
   error,
+  warning,
   selected,
   onSelect,
   onReload,
@@ -56,6 +58,7 @@ export function ProductsTable({
   const [filterCat, setFilterCat] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("coletado_em");
   const [sortAsc, setSortAsc] = useState(false);
+  const [page, setPage] = useState(1);
   const [wiping, setWiping] = useState(false);
   const [wipeMsg, setWipeMsg] = useState<string | null>(null);
 
@@ -118,6 +121,14 @@ export function ProductsTable({
     return result;
   }, [rows, search, filterLoja, filterCat, sortKey, sortAsc]);
 
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  useEffect(() => {
+    setPage(1);
+  }, [search, filterLoja, filterCat, sortKey, sortAsc]);
+  useEffect(() => {
+    if (page > pageCount) setPage(pageCount);
+  }, [page, pageCount]);
+
   function toggleSort(key: SortKey) {
     if (sortKey === key) setSortAsc(!sortAsc);
     else {
@@ -153,7 +164,8 @@ export function ProductsTable({
     onReload();
   }
 
-  const slice = filtered.slice(0, PAGE_SIZE);
+  const pageStart = (page - 1) * PAGE_SIZE;
+  const slice = filtered.slice(pageStart, pageStart + PAGE_SIZE);
 
   return (
     <div className="space-y-4">
@@ -216,14 +228,44 @@ export function ProductsTable({
           {error || wipeMsg}
         </div>
       )}
+      {warning && (
+        <div className="rounded-lg border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-900/20 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">
+          {warning}
+        </div>
+      )}
 
-      <p className="text-xs text-gray-500 dark:text-gray-400">
-        {loading
-          ? "Carregando produtos do Supabase…"
-          : `${filtered.length} produto(s)${
-              filtered.length > PAGE_SIZE ? ` — mostrando ${PAGE_SIZE}` : ""
-            }`}
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-gray-500 dark:text-gray-400">
+        <p>
+          {loading
+            ? "Carregando produtos do Supabase…"
+            : `${filtered.length} produto(s) — mostrando ${
+                filtered.length ? pageStart + 1 : 0
+              }–${Math.min(pageStart + PAGE_SIZE, filtered.length)}`}
+        </p>
+        {pageCount > 1 && (
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setPage((current) => Math.max(1, current - 1))}
+              disabled={page === 1}
+              className="rounded border border-gray-200 dark:border-gray-800 p-1.5 disabled:opacity-40"
+              title="Página anterior"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <span className="tabular-nums">
+              Página {page} de {pageCount}
+            </span>
+            <button
+              onClick={() => setPage((current) => Math.min(pageCount, current + 1))}
+              disabled={page === pageCount}
+              className="rounded border border-gray-200 dark:border-gray-800 p-1.5 disabled:opacity-40"
+              title="Próxima página"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+      </div>
 
       <div className={`grid gap-6 ${selected ? "lg:grid-cols-[1fr_380px]" : ""}`}>
         <div className="overflow-auto rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm">

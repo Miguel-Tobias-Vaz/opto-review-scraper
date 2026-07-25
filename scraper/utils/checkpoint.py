@@ -5,6 +5,7 @@ from pathlib import Path
 
 from scraper.config.settings import ENABLE_CHECKPOINT
 
+
 def _ensure_dir(path: str):
     file_path = Path(path)
     file_path.parent.mkdir(parents=True, exist_ok=True)

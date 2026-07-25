@@ -15,6 +15,7 @@ opto-review-scraper/
 ├── scraper/                 # pacote Python (python -m scraper)
 │   ├── main.py              # CLI e orquestração
 │   ├── browser/             # Playwright: browser, navigator, delays
+│   ├── crawlers/            # estratégias paginada e scroll
 │   ├── config/              # categorias, settings, specs
 │   ├── stores/              # seletores por loja
 │   ├── extractors/          # listagem, PDP, specs
@@ -22,7 +23,8 @@ opto-review-scraper/
 │   ├── utils/               # API, Supabase, checkpoint, normalizer
 │   ├── data/                # JSONs locais (gitignored)
 │   ├── logs/                # logs (gitignored)
-│   └── profiles/            # perfis Chromium por loja (gitignored)
+│   ├── profiles/            # perfis Chromium por loja (gitignored)
+│   └── runner.py            # execução sequencial/paralela por loja
 ├── local-viewer/            # dashboard React + API local (server.py)
 ├── supabase/                # schema e migrations
 ├── scripts/                 # import e wrappers
@@ -115,6 +117,7 @@ Sem `.env` os JSONs ainda são salvos em `scraper/data/produtos_<loja>.json`.
 | `SCRAPER_HEADLESS=1` | Navegador invisível |
 | `SCRAPER_CI=1` | Delays menores (GitHub Actions) |
 | `SCRAPER_PROFILE_SUFFIX` | Sufixo do perfil (workers paralelos) |
+| `SCRAPER_PROXY_URL` | Proxy opcional (`http://usuario:senha@host:porta`) |
 
 ---
 
@@ -135,9 +138,25 @@ python scripts/import_to_supabase.py
 
 Repo **público** = minutos ilimitados.
 
-Secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, opcionalmente `SCRAPER_API_URL` / `SCRAPER_API_KEY`.
+Secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, opcionalmente
+`SCRAPER_API_URL`, `SCRAPER_API_KEY` e `SCRAPER_PROXY_URL`.
 
 CI roda Kabum. Pichau/Terabyte ficam no PC local (anti-bot + perfil persistente).
+Para experimentar essas lojas no Actions, configure o proxy opcional; os
+workflows usam pelo menos 2 tentativas por PDP.
+
+### Qualidade local
+
+```powershell
+pip install -r requirements-dev.txt
+python -m ruff check scraper tests
+python -m pytest
+cd local-viewer
+npm run typecheck
+npm run build
+```
+
+O workflow `quality.yml` executa essas verificações em pushes e pull requests.
 
 ---
 

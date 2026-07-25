@@ -1,8 +1,9 @@
+import logging
 import random
 import time
-import logging
 
-from scraper.config.settings import MIN_DELAY, MAX_DELAY
+from scraper.config.settings import MAX_DELAY, MIN_DELAY
+
 
 def random_delay():
     delay = random.uniform(MIN_DELAY, MAX_DELAY)

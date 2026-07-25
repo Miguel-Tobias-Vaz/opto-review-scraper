@@ -33,6 +33,7 @@ export default function App() {
   const [rows, setRows] = useState<Produto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [dataWarning, setDataWarning] = useState<string | null>(null);
   const [selected, setSelected] = useState<Produto | null>(null);
   const [scraperStatus, setScraperStatus] = useState<ScraperStatus | null>(null);
   const [apiOffline, setApiOffline] = useState(false);
@@ -43,9 +44,10 @@ export default function App() {
 
   const loadData = useCallback(async () => {
     setLoading(true);
-    const { rows: data, error: err } = await fetchProdutos();
+    const { rows: data, error: err, warning } = await fetchProdutos();
     setRows(data);
     setError(err);
+    setDataWarning(warning);
     setLoading(false);
   }, []);
 
@@ -149,6 +151,7 @@ export default function App() {
               rows={rows}
               loading={loading}
               error={error}
+              warning={dataWarning}
               selected={selected}
               onSelect={setSelected}
               onReload={loadData}

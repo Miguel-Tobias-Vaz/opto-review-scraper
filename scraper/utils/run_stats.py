@@ -5,8 +5,7 @@ Métricas de uma execução do scraper + regras de completude (alinhado ao webho
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any, Dict, List, Optional
-
+from typing import Dict, List, Optional
 
 # Por categoria: cada grupo exige pelo menos uma chave preenchida (OR).
 SPECS_COMPLETENESS_RULES: Dict[str, List[List[str]]] = {

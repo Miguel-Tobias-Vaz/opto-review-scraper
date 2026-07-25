@@ -24,6 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional, Set
 
+from scraper.browser import BrowserManager, is_page_unavailable, next_page, open_page, scroll_page
 from scraper.config.categories import CATEGORIES
 from scraper.config.settings import (
     DATA_DIR,
@@ -36,7 +37,6 @@ from scraper.config.settings import (
 )
 from scraper.extractors.pdp_fetch import fetch_product_details_with_retry
 from scraper.extractors.product_list import extract_listing_links, extract_product_cards
-from scraper.browser import BrowserManager, is_page_unavailable, next_page, open_page, scroll_page
 from scraper.stores import kabum, pichau, terabyte
 from scraper.utils.checkpoint import clear_checkpoint, save_checkpoint
 from scraper.utils.logger import setup_logger

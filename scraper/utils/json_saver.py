@@ -1,6 +1,8 @@
-import os
 import json
 import logging
+import os
+
+
 def save_products(products, output_file: str):
     try:
         os.makedirs(os.path.dirname(output_file), exist_ok=True)

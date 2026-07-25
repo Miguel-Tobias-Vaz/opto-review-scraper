@@ -6,6 +6,7 @@ from urllib.parse import unquote, urljoin
 from scraper.extractors.specs_parser import extract_specs
 from scraper.utils.helpers import clean_price, normalize_name
 
+
 def _safe_text(el):
     try:
         if not el:

@@ -1,18 +1,18 @@
 import logging
 import os
+import random
 import re
 import time
-import random
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
 from scraper.config.settings import (
+    BLOCK_COOLDOWN_MAX,
+    BLOCK_COOLDOWN_MIN,
+    CF_WAIT_SECONDS,
     PAGE_TIMEOUT,
     SETTLE_TIMEOUT,
-    BLOCK_COOLDOWN_MIN,
-    BLOCK_COOLDOWN_MAX,
-    CF_WAIT_SECONDS,
 )
 
 # Sempre relativo à pasta do projeto scraper (independe do cwd)
