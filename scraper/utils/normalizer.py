@@ -1456,7 +1456,7 @@ def normalize_product(item: dict):
         "nome_original": raw_name,
         "nome_limpo": nome_limpo,
         "link": item.get("link"),
-        "disponivel": True,
+        "disponivel": bool(item.get("disponivel", True)),
         "preco": preco,
         "preco_sem_desconto": preco_sem_desconto,
         "tem_desconto": bool(

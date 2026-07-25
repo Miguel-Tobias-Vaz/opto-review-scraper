@@ -35,15 +35,23 @@ from scraper.config.settings import (
     get_store_output_file,
 )
 from scraper.extractors.pdp_fetch import fetch_product_details_with_retry
+from scraper.modes.inventory import run_inventory
 from scraper.extractors.product_list import extract_product_cards
 from scraper.extractors.product_record import (
     apply_listing_to_base_record,
     has_minimal_product_fields,
     merge_detail_into_base_record,
 )
-from scraper.scraper.browser import BrowserManager
-from scraper.scraper.human_behavior import random_delay, random_mouse_move, random_scroll
-from scraper.scraper.navigator import next_page, open_page, scroll_page, is_page_unavailable
+from scraper.browser import (
+    BrowserManager,
+    is_page_unavailable,
+    next_page,
+    open_page,
+    random_delay,
+    random_mouse_move,
+    random_scroll,
+    scroll_page,
+)
 from scraper.stores import kabum, pichau, terabyte
 from scraper.utils.api_client import send_products_to_api
 from scraper.utils.checkpoint import clear_checkpoint, load_checkpoint, save_checkpoint
@@ -53,7 +61,12 @@ from scraper.utils.listing_hash import listing_hash_from_card
 from scraper.utils.logger import setup_logger
 from scraper.utils.normalizer import extract_money_values, normalize_product
 from scraper.utils.run_stats import RunStats
-from scraper.utils.supabase_client import fetch_listing_index, is_configured as supabase_configured, upsert_products
+from scraper.utils.supabase_client import (
+    fetch_listing_index,
+    is_configured as supabase_configured,
+    mark_missing_unavailable,
+    upsert_products,
+)
 
 
 def _resolve_product_limit(product_limit: Optional[int]) -> Optional[int]:
@@ -133,12 +146,20 @@ def _choose_store(default: str = "kabum") -> str:
 
 
 def _choose_mode(default: str = "incremental") -> str:
-    default_map = {"simple": "1", "complete": "2", "incremental": "3"}
+    default_map = {
+        "simple": "1",
+        "complete": "2",
+        "incremental": "3",
+        "inventory": "4",
+        "scanner": "5",
+    }
     default_choice = default_map.get(default, "3")
     print("\n=== Modo ===")
     print("1) Simples      — só vitrine (rápido, sem PDP)")
     print("2) Completo     — visita TODAS as PDPs (semanal/manual)")
     print("3) Incremental  — PDP só se novo ou hash mudou (diário)")
+    print("4) Inventário   — só conta itens e páginas (planejamento)")
+    print("5) Scanner      — inventário + cobertura de campos por loja")
     print("0) Sair")
 
     choice = input(f"Escolha [Enter = {default}]: ").strip() or default_choice
@@ -152,6 +173,10 @@ def _choose_mode(default: str = "incremental") -> str:
         return "complete"
     if choice in ("3", "incremental", "incr"):
         return "incremental"
+    if choice in ("4", "inventory", "inventario", "inventário"):
+        return "inventory"
+    if choice in ("5", "scanner", "scan"):
+        return "scanner"
 
     print(f"Opção inválida. Usando {default}.")
     return default
@@ -357,7 +382,8 @@ def _incremental_decision(
     Identificador estável = link normalizado (mesmo do upsert loja+link).
     """
     key = _normalize_product_link(link)
-    current_hash = listing_hash_from_card(listing_p, disponivel=True)
+    disponivel = not bool(listing_p.get("esgotado"))
+    current_hash = listing_hash_from_card(listing_p, disponivel=disponivel)
     existing = listing_index.get(key)
     if existing is None:
         return "new"
@@ -510,8 +536,9 @@ def _parse_args():
     parser.add_argument("--store", choices=["kabum", "pichau", "terabyte", "all"])
     parser.add_argument(
         "--mode",
-        choices=["simple", "complete", "incremental"],
-        help="simple=vitrine | complete=todas PDPs | incremental=PDP se novo/alterado (Supabase)",
+        choices=["simple", "complete", "incremental", "inventory", "scanner"],
+        help="simple=vitrine | complete=todas PDPs | incremental=PDP se novo/alterado (Supabase) | "
+        "inventory=conta itens e páginas (sem PDP) | scanner=inventory + cobertura de campos",
     )
     parser.add_argument(
         "--fresh",
@@ -546,23 +573,32 @@ def _append_simple_product(
     listing_p: dict,
     mode: str,
     buffer_new: list,
-    seen_global_links: set,
+    seen_links: set,
     link: str,
     stats: RunStats,
 ) -> bool:
-    if not has_minimal_product_fields(base_record):
+    disponivel = not bool(listing_p.get("esgotado"))
+    base_record["disponivel"] = disponivel
+
+    # Esgotado: grava mesmo sem preço/imagem completos — atualiza estoque no banco
+    if disponivel and not has_minimal_product_fields(base_record):
         logging.warning(
             "Card ignorado (faltam link, nome, preco ou imagem): %s",
             base_record.get("link"),
         )
         stats.record_skip()
         return False
+    if not disponivel and not (base_record.get("link") and (base_record.get("nome") or listing_p.get("nome"))):
+        stats.record_skip()
+        return False
+
     _attach_extracao_debug(base_record, mode, listing_p)
     normalized = normalize_product(base_record)
     normalized = _finalize_extracao_debug(base_record, normalized)
-    normalized["listing_hash"] = listing_hash_from_card(listing_p, disponivel=True)
+    normalized["disponivel"] = disponivel
+    normalized["listing_hash"] = listing_hash_from_card(listing_p, disponivel=disponivel)
     buffer_new.append(normalized)
-    seen_global_links.add(link)
+    seen_links.add(link)
     stats.record_collected(normalized)
     return True
 
@@ -576,7 +612,7 @@ def _append_complete_product(
     mode: str,
     tag: str,
     buffer_new: list,
-    seen_global_links: set,
+    seen_links: set,
     stats: RunStats,
     listing_index: Optional[dict] = None,
 ) -> bool:
@@ -592,13 +628,11 @@ def _append_complete_product(
         stats.record_pdp_failure()
         return False
 
-    if details.get("esgotado"):
-        stats.record_skip()
-        return False
-
+    esgotado = bool(listing_p.get("esgotado") or details.get("esgotado"))
+    base_record["disponivel"] = not esgotado
     merge_detail_into_base_record(base_record, details)
 
-    if not has_minimal_product_fields(base_record):
+    if not esgotado and not has_minimal_product_fields(base_record):
         logging.warning(
             "Produto ignorado apos PDP (faltam link, nome, preco ou imagem): %s",
             link,
@@ -609,12 +643,15 @@ def _append_complete_product(
     _attach_extracao_debug(base_record, mode, listing_p, details)
     normalized = normalize_product(base_record)
     normalized = _finalize_extracao_debug(base_record, normalized)
+    normalized["disponivel"] = not esgotado
     # Hash da listagem (não da PDP) — critério de skip na próxima execução incremental
-    normalized["listing_hash"] = listing_hash_from_card(listing_p, disponivel=True)
+    normalized["listing_hash"] = listing_hash_from_card(
+        listing_p, disponivel=not esgotado
+    )
     if listing_index is not None:
         listing_index[_normalize_product_link(link)] = normalized["listing_hash"]
     buffer_new.append(normalized)
-    seen_global_links.add(link)
+    seen_links.add(link)
     stats.record_collected(normalized)
     return True
 
@@ -630,7 +667,7 @@ def _process_listing_item(
     detail_page,
     store_module,
     buffer_new: list,
-    seen_global_links: set,
+    seen_links: set,
     stats: RunStats,
     listing_index: dict,
 ) -> bool:
@@ -645,17 +682,18 @@ def _process_listing_item(
         loja=store_name,
         categoria=category_name,
     )
+    base_record["disponivel"] = not bool(listing_p.get("esgotado"))
 
     if mode == "simple":
         return _append_simple_product(
-            base_record, listing_p, mode, buffer_new, seen_global_links, link, stats
+            base_record, listing_p, mode, buffer_new, seen_links, link, stats
         )
 
     if mode == "incremental":
         decision = _incremental_decision(link, listing_p, listing_index)
         if decision == "unchanged":
             logging.info("Incremental skip (sem mudanca): %s", link)
-            seen_global_links.add(link)
+            seen_links.add(link)
             stats.record_incremental_unchanged()
             return False
         if decision == "new":
@@ -674,7 +712,7 @@ def _process_listing_item(
             mode,
             tag,
             buffer_new,
-            seen_global_links,
+            seen_links,
             stats,
             listing_index=listing_index,
         )
@@ -689,10 +727,13 @@ def _process_listing_item(
         mode,
         tag,
         buffer_new,
-        seen_global_links,
+        seen_links,
         stats,
         listing_index=listing_index,
     )
+
+
+SCAN_MODES = ("inventory", "scanner")
 
 
 def run_single_store(
@@ -703,6 +744,14 @@ def run_single_store(
     product_limit: Optional[int] = None,
 ):
     ensure_base_dirs()
+
+    if mode in SCAN_MODES:
+        run_inventory(
+            store_name,
+            deep=(mode == "scanner"),
+            category_filter=category_filter,
+        )
+        return
 
     limit = _resolve_product_limit(product_limit)
     limited = limit is not None
@@ -735,7 +784,11 @@ def run_single_store(
     buffer_new = []
     stats = RunStats()
 
-    seen_global_links = set()
+    # Links vistos nesta execução (para reconciliação de estoque).
+    # Dedup de página/scroll é por categoria — assim a categoria do card
+    # que estamos varrendo prevalece (último upsert ganha se o link
+    # aparecer em mais de uma categoria).
+    seen_for_reconcile: set[str] = set()
 
     def flush():
         nonlocal all_data, buffer_new
@@ -828,6 +881,7 @@ def run_single_store(
 
             logging.info(f"--- Categoria: {category_name} ---")
             collected_in_category = 0
+            seen_in_category: set[str] = set()
 
             open_page(listing_page, url, tag=f"{store_name}_{category_name}")
 
@@ -915,11 +969,10 @@ def run_single_store(
                         if not link:
                             continue
 
-                        if link in seen_global_links:
+                        if link in seen_in_category:
                             continue
-
-                        if p.get("esgotado"):
-                            continue
+                        seen_in_category.add(link)
+                        seen_for_reconcile.add(_normalize_product_link(link))
 
                         logging.info(f"scroll | item {idx:02d}")
 
@@ -934,7 +987,7 @@ def run_single_store(
                             detail_page=detail_page,
                             store_module=store_module,
                             buffer_new=buffer_new,
-                            seen_global_links=seen_global_links,
+                            seen_links=seen_in_category,
                             stats=stats,
                             listing_index=listing_index,
                         ):
@@ -1006,11 +1059,10 @@ def run_single_store(
                     if not link:
                         continue
 
-                    if link in seen_global_links:
+                    if link in seen_in_category:
                         continue
-
-                    if p.get("esgotado"):
-                        continue
+                    seen_in_category.add(link)
+                    seen_for_reconcile.add(_normalize_product_link(link))
 
                     tag = f"{store_name}_{category_name}_p{page_no:02d}_i{idx:02d}"
                     if _process_listing_item(
@@ -1023,7 +1075,7 @@ def run_single_store(
                         detail_page=detail_page,
                         store_module=store_module,
                         buffer_new=buffer_new,
-                        seen_global_links=seen_global_links,
+                        seen_links=seen_in_category,
                         stats=stats,
                         listing_index=listing_index,
                     ):
@@ -1055,6 +1107,23 @@ def run_single_store(
 
         flush()
         clear_checkpoint(checkpoint_file)
+
+        # Varredura completa da loja: produtos que sumiram do catálogo → indisponíveis
+        full_store_run = (
+            not category_filter
+            and limit is None
+            and not TEST_MODE
+            and mode not in SCAN_MODES
+        )
+        if full_store_run and supabase_configured() and seen_for_reconcile:
+            try:
+                marked = mark_missing_unavailable(store_name, seen_for_reconcile)
+                logging.info(
+                    "Reconciliação de estoque: %s item(ns) marcados indisponíveis.",
+                    marked,
+                )
+            except Exception as e:
+                logging.error("Falha na reconciliação de estoque: %s", e)
 
         # Incremental pode não coletar nada (tudo sem mudança) — ainda gera JSON vazio
         if not Path(output_file).exists():

@@ -66,6 +66,10 @@ SLOW_MO = 0 if os.environ.get("SCRAPER_CI", "").strip().lower() in ("1", "true",
 # Pichau costuma precisar de mais tempo; ex.: SCRAPER_PAGE_TIMEOUT_MS=150000
 PAGE_TIMEOUT = int(os.environ.get("SCRAPER_PAGE_TIMEOUT_MS", "90000"))
 
+# Espera pela rede "quieta" após carregar. Lojas com analytics contínuo nunca
+# ficam idle; passado esse tempo seguimos com o DOM que já existe.
+SETTLE_TIMEOUT = int(os.environ.get("SCRAPER_SETTLE_TIMEOUT_MS", "15000"))
+
 # Modo complete: tentativas por PDP (1a + retentativas). Env: SCRAPER_PDP_MAX_ATTEMPTS
 try:
     PDP_MAX_ATTEMPTS = max(1, int(os.environ.get("SCRAPER_PDP_MAX_ATTEMPTS", "3")))
@@ -160,11 +164,16 @@ def ensure_base_dirs():
     os.makedirs(LOG_DIR, exist_ok=True)
     os.makedirs(CHECKPOINT_DIR, exist_ok=True)
 
+def worker_suffix() -> str:
+    """Sufixo dos arquivos de estado quando há mais de um worker na mesma loja."""
+    raw = os.environ.get("SCRAPER_PROFILE_SUFFIX", "").strip()
+    return f"_{raw}" if raw else ""
+
 def get_store_output_file(store_name: str) -> str:
-    return str(DATA_DIR / f"produtos_{store_name}.json")
+    return str(DATA_DIR / f"produtos_{store_name}{worker_suffix()}.json")
 
 def get_store_log_file(store_name: str) -> str:
-    return str(LOG_DIR / f"scraper_{store_name}.log")
+    return str(LOG_DIR / f"scraper_{store_name}{worker_suffix()}.log")
 
 def get_store_checkpoint_file(store_name: str) -> str:
-    return str(CHECKPOINT_DIR / f"checkpoint_{store_name}.json")
+    return str(CHECKPOINT_DIR / f"checkpoint_{store_name}{worker_suffix()}.json")

@@ -5,8 +5,15 @@ import time
 import random
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 
-from scraper.config.settings import PAGE_TIMEOUT, BLOCK_COOLDOWN_MIN, BLOCK_COOLDOWN_MAX, CF_WAIT_SECONDS
+from scraper.config.settings import (
+    PAGE_TIMEOUT,
+    SETTLE_TIMEOUT,
+    BLOCK_COOLDOWN_MIN,
+    BLOCK_COOLDOWN_MAX,
+    CF_WAIT_SECONDS,
+)
 
 # Sempre relativo à pasta do projeto scraper (independe do cwd)
 _DEBUG_DIR = Path(__file__).resolve().parent.parent / "logs" / "debug"
@@ -26,15 +33,23 @@ def wait_page_settled(page, timeout: int | None = None) -> None:
     Após domcontentloaded: networkidle localmente.
     No CI, analytics/ads impedem networkidle — usa load + pausa para hidratação (React/MUI).
     """
-    t = PAGE_TIMEOUT if timeout is None else timeout
+    t = SETTLE_TIMEOUT if timeout is None else timeout
     if _is_ci():
         try:
             page.wait_for_load_state("load", timeout=min(30000, t))
         except Exception:
             pass
         time.sleep(random.uniform(1.2, 2.5))
-    else:
+        return
+
+    try:
         page.wait_for_load_state("networkidle", timeout=t)
+    except Exception:
+        # Analytics/ads mantêm requests abertos: o DOM já serve, seguimos.
+        try:
+            page.wait_for_load_state("load", timeout=min(10000, t))
+        except Exception:
+            pass
 
 
 def _navigation_wait_until() -> str:
@@ -259,11 +274,43 @@ def _build_next_url(current_url: str, next_page_number: int) -> str:
     return current_url + f"&page={next_page_number}"
 
 
+def _is_disabled(el) -> bool:
+    if el.get_attribute("disabled") is not None:
+        return True
+    aria = el.get_attribute("aria-disabled")
+    if aria and aria.lower() == "true":
+        return True
+    cls = el.get_attribute("class") or ""
+    return "Mui-disabled" in cls or "disabled" in cls.split()
+
+
+def _first_card_href(page, store_module) -> Optional[str]:
+    sel = None
+    if store_module:
+        sel = (store_module.PRODUCT_SELECTORS or {}).get("product_card")
+    try:
+        return page.eval_on_selector(sel or "a[href]", "el => el.getAttribute('href')")
+    except Exception:
+        return None
+
+
+def _wait_listing_changed(page, store_module, before: Optional[str], timeout: float = 12.0) -> bool:
+    """Paginação client-side (Pichau/MUI): espera a vitrine trocar de conteúdo."""
+    if not before:
+        return True
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if _first_card_href(page, store_module) != before:
+            return True
+        time.sleep(0.5)
+    return False
+
+
 def next_page(page, store_module=None, current_page_no: int = 1) -> bool:
     """
     Paginação robusta:
     - Kabum: nextLink
-    - Pichau: button[aria-label='Go to next page']
+    - Pichau: a[aria-label='Go to next page'] (só o clique avança; ?page=N por URL volta à 1)
     - fallback: rel=next / textos / URL
     """
     try:
@@ -276,11 +323,11 @@ def next_page(page, store_module=None, current_page_no: int = 1) -> bool:
             el = page.query_selector(next_selector)
             if el:
                 try:
-                    disabled = el.get_attribute("disabled")
-                    aria_disabled = el.get_attribute("aria-disabled")
-
-                    if disabled is not None or (aria_disabled and aria_disabled.lower() == "true"):
+                    if _is_disabled(el):
+                        logging.info("Botão de próxima página desabilitado: fim da paginação.")
                         return False
+
+                    before = _first_card_href(page, store_module)
 
                     logging.info("Indo para próxima página (click)")
                     el.scroll_into_view_if_needed()
@@ -288,7 +335,8 @@ def next_page(page, store_module=None, current_page_no: int = 1) -> bool:
                     el.click(timeout=7000)
 
                     wait_page_settled(page)
-                    logging.info(f"URL final (next): {page.url}")
+                    changed = _wait_listing_changed(page, store_module, before)
+                    logging.info(f"URL final (next): {page.url} | vitrine trocou={changed}")
 
                     time.sleep(random.uniform(1.0, 2.5))
 
@@ -296,6 +344,10 @@ def next_page(page, store_module=None, current_page_no: int = 1) -> bool:
                         logging.warning("Bloqueio após next_page. Salvando debug e cooldown.")
                         _dump_debug(page, "blocked__next_page")
                         _cooldown()
+
+                    if not changed:
+                        logging.info("Vitrine não mudou após o clique: fim da paginação.")
+                        return False
 
                     return True
                 except Exception:

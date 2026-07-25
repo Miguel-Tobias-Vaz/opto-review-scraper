@@ -21,7 +21,13 @@ PRODUCT_SELECTORS = {
     "spec_table": "table",
 
     # PAGINAÇÃO
-    "next_page": "a[rel='next'], a[aria-label*='Próx'], a[title*='Próx'], a:has-text('Próxima'), button:has-text('Próxima')",
+    # A vitrine não tem paginação numerada: o próximo lote vem do botão
+    # "CLIQUE PARA VER MAIS PRODUTOS".
+    "next_page": (
+        "a.btn-pdmore, a.tfv2-more, a[class*='pdmore'], "
+        "a[rel='next'], a[aria-label*='Próx'], a[title*='Próx'], "
+        "a:has-text('Próxima'), button:has-text('Próxima')"
+    ),
 
     # ESTOQUE (um seletor por vez no Playwright)
     "stock_check": "div.tbt_esgotado",

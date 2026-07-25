@@ -9,8 +9,8 @@ from typing import Any, Dict, Optional, Tuple
 
 from scraper.config.settings import PDP_MAX_ATTEMPTS
 from scraper.extractors.product_details import extract_product_details
-from scraper.scraper.human_behavior import random_delay
-from scraper.scraper.navigator import open_page
+from scraper.browser.human_behavior import random_delay
+from scraper.browser import open_page
 
 logger = logging.getLogger(__name__)
 

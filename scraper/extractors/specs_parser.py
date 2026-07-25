@@ -3,7 +3,7 @@ import time
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
-from scraper.scraper.navigator import wait_page_settled
+from scraper.browser import wait_page_settled
 
 
 def _safe_text(el):

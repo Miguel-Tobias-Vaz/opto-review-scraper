@@ -266,3 +266,92 @@ def upsert_products(products: list[dict]) -> int:
 
     logger.info("Upsert Supabase: %s produtos", imported)
     return imported
+
+
+def mark_missing_unavailable(loja: str, seen_links: set[str]) -> int:
+    """
+    Marca disponivel=false para produtos da loja que não apareceram nesta execução.
+
+    Só deve ser chamado após uma varredura completa da loja (sem --category/--limit).
+    """
+    if not is_configured():
+        logger.warning("Supabase não configurado — reconciliação de estoque ignorada.")
+        return 0
+
+    store = str(loja).strip().lower()
+    seen = {_normalize_product_link(link) for link in seen_links if link}
+    if not seen:
+        logger.warning(
+            "Reconciliação ignorada para %s: nenhum link visto (evita zerar o catálogo).",
+            store,
+        )
+        return 0
+
+    # Busca links ainda marcados como disponíveis
+    available: list[str] = []
+    page_size = 1000
+    offset = 0
+    while True:
+        url = (
+            f"{SUPABASE_URL}/rest/v1/{TABLE}"
+            f"?loja=eq.{quote(store, safe='')}"
+            f"&disponivel=eq.true"
+            f"&select=link"
+            f"&order=link.asc"
+            f"&limit={page_size}&offset={offset}"
+        )
+        resp = requests.get(url, headers=_headers(), timeout=60)
+        if resp.status_code not in (200, 206):
+            raise RuntimeError(
+                f"Supabase GET disponiveis {resp.status_code}: {resp.text[:400]}"
+            )
+        rows = resp.json() or []
+        if not rows:
+            break
+        for row in rows:
+            link = row.get("link")
+            if link:
+                available.append(_normalize_product_link(link))
+        if len(rows) < page_size:
+            break
+        offset += page_size
+
+    missing = [link for link in available if link not in seen]
+    if not missing:
+        logger.info("Reconciliação %s: nenhum item sumiu do catálogo.", store)
+        return 0
+
+    def _in_clause(links: list[str]) -> str:
+        # PostgREST: in.("a","b") — aspas duplas e escape interno
+        parts = []
+        for link in links:
+            escaped = link.replace("\\", "\\\\").replace('"', '\\"')
+            parts.append(f'"{escaped}"')
+        return "in.(" + ",".join(parts) + ")"
+
+    updated = 0
+    patch_url = f"{SUPABASE_URL}/rest/v1/{TABLE}"
+    for i in range(0, len(missing), BATCH_SIZE):
+        chunk = missing[i : i + BATCH_SIZE]
+        url = (
+            f"{patch_url}?loja=eq.{quote(store, safe='')}"
+            f"&link={_in_clause(chunk)}"
+        )
+        resp = requests.patch(
+            url,
+            headers=_headers(prefer="return=minimal"),
+            json={"disponivel": False},
+            timeout=120,
+        )
+        if resp.status_code not in (200, 204):
+            raise RuntimeError(
+                f"Supabase PATCH indisponivel {resp.status_code}: {resp.text[:400]}"
+            )
+        updated += len(chunk)
+
+    logger.info(
+        "Reconciliação %s: %s produto(s) marcados como indisponíveis.",
+        store,
+        updated,
+    )
+    return updated

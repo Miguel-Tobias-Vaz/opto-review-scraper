@@ -1,14 +1,40 @@
 # OPTO Review Scraper
 
-Coleta produtos na **Kabum**, **Pichau** e **Terabyte** (Python + Playwright) e envia para a API do [OPTO Review](https://github.com/clcarmo/opto-review) via webhook.
+Coleta produtos na **Kabum**, **Pichau** e **Terabyte** (Python + Playwright),
+grava no Supabase e dispara o webhook do [OPTO Review](https://github.com/clcarmo/opto-review).
 
-Repositório **standalone** — não inclui frontend nem backend.
+Inclui um **dashboard local** (`local-viewer/`) para iniciar/parar o scraper,
+ver o plano de coleta e acompanhar o progresso.
+
+---
+
+## Estrutura do repositório
+
+```
+opto-review-scraper/
+├── scraper/                 # pacote Python (python -m scraper)
+│   ├── main.py              # CLI e orquestração
+│   ├── browser/             # Playwright: browser, navigator, delays
+│   ├── config/              # categorias, settings, specs
+│   ├── stores/              # seletores por loja
+│   ├── extractors/          # listagem, PDP, specs
+│   ├── modes/               # inventário e scanner
+│   ├── utils/               # API, Supabase, checkpoint, normalizer
+│   ├── data/                # JSONs locais (gitignored)
+│   ├── logs/                # logs (gitignored)
+│   └── profiles/            # perfis Chromium por loja (gitignored)
+├── local-viewer/            # dashboard React + API local (server.py)
+├── supabase/                # schema e migrations
+├── scripts/                 # import e wrappers
+├── iniciar-scraper.ps1      # launcher Windows do scraper
+└── requirements.txt
+```
 
 ---
 
 ## Início rápido
 
-### Windows
+### Windows — scraper
 
 ```powershell
 git clone https://github.com/SEU_USUARIO/opto-review-scraper.git
@@ -17,7 +43,15 @@ cd opto-review-scraper
 .\iniciar-scraper.ps1
 ```
 
-Duplo clique em `iniciar-scraper.bat` também funciona. No menu, **Enter** três vezes = teste rápido (Kabum, completo, 5/cat).
+### Windows — dashboard
+
+```powershell
+cd local-viewer
+# copie config.example.js → public\config.js e preencha o Supabase
+.\iniciar.ps1
+```
+
+Abre http://localhost:5173 (dev) com API em http://localhost:8088.
 
 ### Linux / macOS
 
@@ -27,6 +61,33 @@ playwright install chromium
 cp scraper/.env.example scraper/.env
 python -m scraper
 ```
+
+---
+
+## Modos
+
+| Modo | Uso |
+|------|-----|
+| `incremental` | PDP só se produto novo ou preço mudou (diário) |
+| `complete` | Visita todas as PDPs |
+| `simple` | Só vitrine (nome, preço, imagem) |
+| `inventory` | Conta itens/páginas sem PDP — gera o plano (~1 min/loja) |
+| `scanner` | Percorre a listagem e mede cobertura de campos por loja |
+
+```bash
+python -m scraper --store pichau --mode inventory
+python -m scraper --store terabyte --mode incremental --limit 0
+python -m scraper --store kabum --mode complete --limit 10 --fresh
+```
+
+| Argumento | Descrição |
+|-----------|-----------|
+| `--store` | kabum, pichau, terabyte, all |
+| `--mode` | incremental, complete, simple, inventory, scanner |
+| `--limit` | Máximo por categoria (`0` = ilimitado) |
+| `--fresh` | Apaga checkpoint |
+| `--category` | Ex.: `mouse,teclado` |
+| `--parallel-stores` | Lista de lojas em paralelo |
 
 ---
 
@@ -43,34 +104,17 @@ Sem `.env` os JSONs ainda são salvos em `scraper/data/produtos_<loja>.json`.
 
 ---
 
-## CLI
-
-```bash
-python -m scraper --store kabum --mode complete --limit 10 --fresh
-python -m scraper --store terabyte --mode complete --category mouse,teclado
-```
-
-| Argumento | Descrição |
-|-----------|-----------|
-| `--store` | kabum, pichau, terabyte, all |
-| `--mode` | **complete** (PDP, recomendado) ou simple (só vitrine) |
-| `--limit` | Máximo por categoria (`0` = ilimitado) |
-| `--fresh` | Apaga checkpoint |
-| `--category` | Ex.: `mouse,teclado` |
-
-Ao terminar, o terminal mostra um **resumo** (coletados, specs vazias/incompletas, por categoria).
-
----
-
 ## Variáveis opcionais (`scraper/.env`)
 
 | Variável | Efeito |
 |----------|--------|
 | `SCRAPER_PRODUCTS_PER_CATEGORY` | Limite padrão por categoria |
 | `SCRAPER_PAGE_TIMEOUT_MS` | Timeout de navegação (ms) |
+| `SCRAPER_SETTLE_TIMEOUT_MS` | Espera networkidle (ms) |
 | `SCRAPER_PDP_MAX_ATTEMPTS` | Retentativas na PDP (padrão: 3) |
 | `SCRAPER_HEADLESS=1` | Navegador invisível |
 | `SCRAPER_CI=1` | Delays menores (GitHub Actions) |
+| `SCRAPER_PROFILE_SUFFIX` | Sufixo do perfil (workers paralelos) |
 
 ---
 
@@ -80,8 +124,6 @@ Ao terminar, o terminal mostra um **resumo** (coletados, specs vazias/incompleta
 2. **SQL Editor** → rode o arquivo `supabase/schema.sql` (RLS ativo, leitura pública)
 3. **Settings → API** → copie **Project URL** e **service_role key**
 
-Importação local (após rodar o scraper):
-
 ```powershell
 copy supabase\.env.example supabase\.env
 python scripts/import_to_supabase.py
@@ -89,53 +131,29 @@ python scripts/import_to_supabase.py
 
 ---
 
-## GitHub Actions (grátis)
+## GitHub Actions
 
 Repo **público** = minutos ilimitados.
 
-1. Suba este repositório no GitHub
-2. **Settings → Secrets and variables → Actions:**
+Secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, opcionalmente `SCRAPER_API_URL` / `SCRAPER_API_KEY`.
 
-| Secret | Obrigatório | Descrição |
-|--------|-------------|-----------|
-| `SUPABASE_URL` | Sim | URL do projeto Supabase |
-| `SUPABASE_SERVICE_ROLE_KEY` | Sim | Chave service_role (escrita no banco) |
-| `SCRAPER_API_URL` | Não | Webhook do backend OPTO Review |
-| `SCRAPER_API_KEY` | Não | Chave do webhook (header `x-api-key`) |
-
-3. **Actions → Scraper agendado** — manual ou toda segunda 06:00 UTC
-
-Fluxo no CI: scrape → import Supabase → artefatos JSON/log.
+CI roda Kabum. Pichau/Terabyte ficam no PC local (anti-bot + perfil persistente).
 
 ---
 
-## Estrutura do código
+## Onde mexer
 
-```
-scraper/
-├── main.py              # CLI e orquestração
-├── config/              # categorias, settings, recommendation_specs
-├── stores/              # seletores CSS (kabum, pichau, terabyte)
-├── extractors/          # listagem, PDP, parser de specs
-├── utils/               # normalizer, inferência, API
-└── data/  logs/         # saída local (gitignored)
-```
+| Problema | Arquivo |
+|----------|---------|
+| Seletor quebrado | `scraper/stores/<loja>.py` |
+| Paginação / bloqueio | `scraper/browser/navigator.py` |
+| Specs vazias na PDP | `scraper/extractors/specs_parser.py` |
+| Inventário / scanner | `scraper/modes/inventory.py` |
+| Dashboard / API local | `local-viewer/` |
 
 ### Pipeline (modo complete)
 
 Listagem → valida URL → abre PDP (com retry) → `normalize_product` → webhook + JSON.
-
-Specs de saída (`especificacoes_padronizadas`) são **enxutas** (~5–7 campos por categoria). Ver `scraper/config/recommendation_specs.py`.
-
-### Onde mexer
-
-| Problema | Arquivo |
-|----------|---------|
-| Seletor quebrado | `stores/<loja>.py` |
-| Specs vazias na PDP | `extractors/specs_parser.py` |
-| Alias de spec | `utils/normalizer.py` |
-| Inferência pelo título | `utils/spec_inference.py` |
-| URL inválida | `extractors/product_record.py` |
 
 ---
 
@@ -143,9 +161,10 @@ Specs de saída (`especificacoes_padronizadas`) são **enxutas** (~5–7 campos 
 
 | Caminho | Conteúdo |
 |---------|----------|
-| `scraper/data/produtos_<loja>.json` | Última execução da loja |
+| `scraper/data/produtos_<loja>.json` | Última coleta |
+| `scraper/data/inventory_<loja>.json` | Plano (modo inventory/scanner) |
 | `scraper/logs/scraper_<loja>.log` | Log + resumo |
-| Webhook | `POST` com `x-api-key` |
+| `scraper/profiles/<loja>/` | Perfil Chromium persistente |
 
 ---
 

@@ -13,13 +13,16 @@ venv/
 !scraper/.env.ci.example
 !supabase/.env.example
 
-# Saida local
+# Saída local do scraper
 scraper/data/produtos_*.json
+scraper/data/inventory_*.json
 scraper/data/checkpoints/*.json
 scraper/logs/*.log
 scraper/logs/debug/
 
-# Playwright / Chromium
+# Perfis Chromium (Playwright) — regeneráveis
+scraper/profiles/*/
+!scraper/profiles/.gitkeep
 scraper/browser_profile_*/
 
 # IDE
@@ -27,5 +30,9 @@ scraper/browser_profile_*/
 .vscode/
 *.swp
 
-# Viewer local (nao versionado)
-local-viewer/
+# Dashboard local — versiona o código; ignora artefatos
+local-viewer/node_modules/
+local-viewer/dist/
+local-viewer/logs/
+local-viewer/public/config.js
+local-viewer/tsconfig.tsbuildinfo

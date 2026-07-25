@@ -1,8 +1,10 @@
 STORE_NAME = "pichau"
 
 PRODUCT_SELECTORS = {
-    # LISTAGEM — produtos podem ser /produto/... ou slug longo na raiz (article)
+    # LISTAGEM — o card é <a data-cy="list-product"> e o href é o slug na raiz
+    # (não existe /produto/ na vitrine atual; os demais são fallback histórico)
     "product_card": (
+        "a[data-cy='list-product'], "
         "a[href*='/produto/'], a[href*='/produtos/'], "
         "article a[href], [class*='product'] a[href], [data-cy*='product'] a"
     ),
@@ -20,8 +22,13 @@ PRODUCT_SELECTORS = {
     "detail_price": "[class*='price_vista'], [class*='priceVista'], [data-cy*='price']",
     "detail_total_price": "[class*='price_total'], [class*='priceTotal']",
 
-    # PAGINAÇÃO
-    "next_page": "button[aria-label='Go to next page'], button[aria-label*='next page'], .MuiPagination-root button[aria-label*='next']",
+    # PAGINAÇÃO — MUI usa <a>, e ir direto para ?page=N por URL é redirecionado
+    # para a página 1: só o clique (roteamento client-side) avança.
+    "next_page": (
+        "a[aria-label='Go to next page'], button[aria-label='Go to next page'], "
+        "a[aria-label*='next page'], button[aria-label*='next page'], "
+        ".MuiPagination-root a[aria-label*='next'], .MuiPagination-root button[aria-label*='next']"
+    ),
 
     # ESTOQUE
     "stock_check": "text=Indisponível, text=Esgotado, text=Sem estoque, text=Produto indisponível",

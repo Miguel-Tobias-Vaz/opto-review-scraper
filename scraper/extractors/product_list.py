@@ -6,7 +6,7 @@ from typing import Optional
 from urllib.parse import unquote, urlparse, urljoin
 
 from scraper.extractors.product_record import is_valid_product_link
-from scraper.scraper.navigator import _dump_debug, is_page_unavailable
+from scraper.browser.navigator import _dump_debug, is_page_unavailable
 from scraper.utils.helpers import normalize_name, clean_price
 from scraper.utils.normalizer import _strip_parcelamento_do_texto
 
@@ -19,6 +19,7 @@ _MAX_DE_VS_POR_RATIO = 15.0
 _CI_FLAGS = ("1", "true", "yes")
 
 _PICHAU_LISTING_SELECTORS = (
+    "a[data-cy='list-product']",
     "a[href*='/produto/']",
     "article a[href]",
     "[class*='product'] a[href]",
@@ -69,9 +70,13 @@ def prepare_listing_page(page, store_module) -> None:
     except Exception:
         pass
 
-    for sel in selectors:
+    for i, sel in enumerate(selectors):
         try:
-            page.wait_for_selector(sel, timeout=timeout, state="attached")
+            # Só o seletor principal merece a espera longa; os fallbacks existem
+            # para markup antigo e não devem custar 30s cada.
+            page.wait_for_selector(
+                sel, timeout=timeout if i == 0 else 5000, state="attached"
+            )
             logging.info("%s: vitrine detectada (%s)", store_name, sel)
             if store_name == "pichau":
                 time.sleep(1.0 if _is_ci() else 0.5)
@@ -647,6 +652,54 @@ def _extract_prices_by_store(container, store_module):
 
     except Exception:
         return None, None
+
+
+def extract_listing_links(page, store_module) -> list:
+    """
+    Só os links de produto da vitrine, numa única chamada ao DOM.
+
+    Usado pelo inventário: extrair nome/preço/imagem de cada card custa vários
+    round-trips por item, o que é desnecessário quando o objetivo é contar.
+    """
+    prepare_listing_page(page, store_module)
+
+    selectors = getattr(store_module, "PRODUCT_SELECTORS", {}) or {}
+    store_name = getattr(store_module, "STORE_NAME", "").lower()
+    candidates = [selectors.get("product_card", "a[href]")]
+    if store_name == "pichau":
+        candidates += list(_PICHAU_LISTING_SELECTORS)
+
+    hrefs = []
+    for sel in candidates:
+        try:
+            hrefs = (
+                page.eval_on_selector_all(
+                    sel, "els => els.map(e => e.getAttribute('href'))"
+                )
+                or []
+            )
+        except Exception as e:
+            logging.warning("Falha lendo hrefs com seletor %s: %s", sel, e)
+            hrefs = []
+        if hrefs:
+            break
+
+    base = _get_root_domain(page.url)
+    links = []
+    seen = set()
+    for href in hrefs:
+        if not href:
+            continue
+        link = _normalize_href(base, href, store_module)
+        if not link or link in seen:
+            continue
+        seen.add(link)
+        if not is_valid_product_link(link, store_name):
+            continue
+        links.append(link)
+
+    logging.info("%s links de produto na vitrine", len(links))
+    return links
 
 
 def extract_product_cards(page, store_module, max_items=None):

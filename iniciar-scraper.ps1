@@ -43,13 +43,14 @@ if ($Setup) {
     exit 0
 }
 
-$cmd = @("python", "-m", "scraper")
-if ($Store) { $cmd += @("--store", $Store) }
-if ($Mode) { $cmd += @("--mode", $Mode) }
-if ($Limit -ge 0) { $cmd += @("--limit", $Limit) }
-if ($Fresh) { $cmd += "--fresh" }
+$extra = @()
+if ($Store) { $extra += @("--store", $Store) }
+if ($Mode) { $extra += @("--mode", $Mode) }
+if ($Limit -ge 0) { $extra += @("--limit", "$Limit") }
+if ($Fresh) { $extra += "--fresh" }
 
-& @cmd
+# Evita & @cmd (no Windows PowerShell vira um único argumento inválido)
+python -m scraper @extra
 $code = $LASTEXITCODE
 if ($code -ne 0) {
     Write-Host "`nScraper encerrou com codigo $code." -ForegroundColor Red

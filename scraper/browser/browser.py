@@ -48,17 +48,18 @@ def _apply_stealth(context) -> None:
 
 
 class BrowserManager:
-    def __init__(self, store_name: str):
+    def __init__(self, store_name: str, slow_mo: int | None = None):
         self.playwright = sync_playwright().start()
         self._browser = None
         ua = random_user_agent()
+        slow_mo = SLOW_MO if slow_mo is None else slow_mo
 
         if _is_ci():
             # GitHub Actions: contexto normal + viewport fixo (persistent context falha no headless Linux)
             launch_args = [*_CHROMIUM_ARGS, "--headless=new"]
             self._browser = self.playwright.chromium.launch(
                 headless=HEADLESS,
-                slow_mo=SLOW_MO,
+                slow_mo=slow_mo,
                 args=launch_args,
                 ignore_default_args=["--enable-automation"],
             )
@@ -73,14 +74,19 @@ class BrowserManager:
             self.context = self._browser.new_context(**ctx_kwargs)
             _apply_stealth(self.context)
         else:
-            base_dir = Path(__file__).resolve().parent.parent
-            profile_dir = base_dir / f"browser_profile_{store_name}"
+            # Perfis em scraper/profiles/<loja>[_sufixo]/
+            # Workers paralelos na mesma loja precisam de perfis distintos —
+            # o Chromium trava o user_data_dir.
+            profiles_root = Path(__file__).resolve().parent.parent / "profiles"
+            suffix = os.environ.get("SCRAPER_PROFILE_SUFFIX", "").strip()
+            profile_name = f"{store_name}_{suffix}" if suffix else store_name
+            profile_dir = profiles_root / profile_name
             profile_dir.mkdir(parents=True, exist_ok=True)
 
             self.context = self.playwright.chromium.launch_persistent_context(
                 user_data_dir=str(profile_dir),
                 headless=HEADLESS,
-                slow_mo=SLOW_MO,
+                slow_mo=slow_mo,
                 args=[*_CHROMIUM_ARGS, "--start-maximized"],
                 viewport=None,
                 user_agent=ua,

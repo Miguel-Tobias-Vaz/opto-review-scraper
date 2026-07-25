@@ -1,0 +1,46 @@
+OPTO Review — Dashboard local (React + controle do scraper)
+============================================================
+
+Estrutura
+---------
+  local-viewer/
+  ├── server.py          API local (porta 8088) + serve dist/
+  ├── iniciar.ps1        sobe API + Vite (ou -Build)
+  ├── src/
+  │   ├── components/
+  │   │   ├── dashboard/   cards e atividade recente
+  │   │   ├── layout/      sidebar
+  │   │   ├── products/    tabela e detalhe
+  │   │   └── scraper/     painel, plano, cobertura
+  │   └── lib/             supabase, scraperApi, format
+  ├── public/config.js   credenciais (nao versionado)
+  └── dist/              build de producao (nao versionado)
+
+Como usar
+---------
+1. Configure public\config.js (copie de config.example.js) com
+   SUPABASE_URL e SUPABASE_ANON_KEY.
+
+2. Rode:
+     .\iniciar.ps1          → modo dev    (http://localhost:5173)
+     .\iniciar.ps1 -Build   → producao    (http://localhost:8088)
+
+O iniciar.ps1 sobe a API (server.py :8088), que:
+  - inicia/para o scraper (python -m scraper)
+  - mostra progresso ponderado pelo inventario
+  - roda lojas em paralelo (ex.: Pichau + Terabyte)
+
+Paginas
+-------
+- Dashboard: totais, plano de coleta, atividade recente
+- Produtos:  tabela com busca, filtros e specs
+- Scraper:   modos, start/stop, progresso e logs
+
+Modos (via painel Scraper)
+--------------------------
+- Incremental / Completo / Simples — coleta
+- Inventario — conta itens/paginas (~1 min/loja)
+- Scanner — cobertura de campos por loja
+
+Se a porta 8088 estiver ocupada por um server.py antigo,
+feche-o e rode .\iniciar.ps1 de novo (server_version = 3).

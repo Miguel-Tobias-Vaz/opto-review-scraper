@@ -28,16 +28,12 @@ Set-Location $Root
 
 Write-Host "`n=== Scraper local | $Store | $Mode ===`n" -ForegroundColor Cyan
 
-$cmd = @(
-    "python", "-m", "scraper",
-    "--store", $Store,
-    "--mode", $Mode,
-    "--limit", "$Limit"
-)
-if ($Fresh) { $cmd += "--fresh" }
-if ($Category) { $cmd += @("--category", $Category) }
+$extra = @()
+if ($Fresh) { $extra += "--fresh" }
+if ($Category) { $extra += @("--category", $Category) }
 
-& @cmd
+# Evita & @cmd (no Windows PowerShell vira um único argumento inválido)
+python -m scraper --store $Store --mode $Mode --limit $Limit @extra
 $code = $LASTEXITCODE
 if ($code -ne 0) {
     Write-Host "`nFalhou com codigo $code." -ForegroundColor Red

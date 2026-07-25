@@ -1,0 +1,137 @@
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+
+declare global {
+  interface Window {
+    SUPABASE_URL?: string;
+    SUPABASE_ANON_KEY?: string;
+  }
+}
+
+export interface Produto {
+  id: string;
+  loja: string;
+  categoria?: string;
+  categoria_display?: string;
+  nome_limpo?: string;
+  nome_original?: string;
+  marca?: string;
+  modelo?: string;
+  preco?: number;
+  preco_sem_desconto?: number;
+  tem_desconto?: boolean;
+  desconto_percentual?: number;
+  disponivel?: boolean;
+  imagem_url?: string;
+  link?: string;
+  coletado_em?: string;
+  grupo_produto?: string;
+  qtd_lojas?: number;
+  lojas_lista?: string;
+  especificacoes_padronizadas?: Record<string, unknown>;
+}
+
+let client: SupabaseClient | null = null;
+let configError: string | null = null;
+
+/** Decodifica o claim `role` do JWT sem validar assinatura (só defesa no cliente). */
+function jwtRole(token: string): string | null {
+  try {
+    const part = token.split(".")[1];
+    if (!part) return null;
+    const b64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+    const payload = JSON.parse(atob(b64 + pad)) as { role?: string };
+    return payload.role ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function getConfigError(): string | null {
+  return configError;
+}
+
+export function getSupabase(): SupabaseClient | null {
+  if (client) return client;
+  configError = null;
+
+  const url = window.SUPABASE_URL;
+  const key = window.SUPABASE_ANON_KEY;
+  if (!url || !key || url.includes("SEU_PROJETO") || key.includes("sua_anon")) {
+    configError =
+      "Configure local-viewer/public/config.js com SUPABASE_URL e a chave anon (pública).";
+    return null;
+  }
+
+  const role = jwtRole(key);
+  if (role === "service_role") {
+    configError =
+      "config.js está com a service_role — isso expõe o banco no browser. " +
+      "Troque pela anon public key e rotacione a service_role no painel do Supabase.";
+    return null;
+  }
+
+  client = createClient(url, key);
+  return client;
+}
+
+/** Preenche qtd_lojas / lojas_lista a partir de grupo_produto */
+export function attachLojaCounts(rows: Produto[]): Produto[] {
+  const byGrupo = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const g = row.grupo_produto;
+    if (!g) continue;
+    if (!byGrupo.has(g)) byGrupo.set(g, new Set());
+    byGrupo.get(g)!.add(row.loja);
+  }
+  return rows.map((row) => {
+    const lojasSet = row.grupo_produto ? byGrupo.get(row.grupo_produto) : null;
+    const lojas = lojasSet ? [...lojasSet].sort() : [row.loja].filter(Boolean);
+    const qtd =
+      row.qtd_lojas != null && row.qtd_lojas > 0
+        ? Number(row.qtd_lojas)
+        : lojas.length;
+    return {
+      ...row,
+      qtd_lojas: qtd,
+      lojas_lista: row.lojas_lista || lojas.join(", "),
+    };
+  });
+}
+
+export async function fetchProdutos(): Promise<{
+  rows: Produto[];
+  error: string | null;
+}> {
+  const sb = getSupabase();
+  if (!sb) {
+    return { rows: [], error: getConfigError() };
+  }
+  const { data, error } = await sb
+    .from("produtos")
+    .select("*")
+    .order("coletado_em", { ascending: false })
+    .limit(2000);
+  if (error) return { rows: [], error: error.message };
+  return { rows: attachLojaCounts((data as Produto[]) || []), error: null };
+}
+
+/** Apaga todos os produtos via API local (usa service_role só no server.py). */
+export async function wipeProdutos(): Promise<{ ok: boolean; message: string }> {
+  const res = await fetch("/api/supabase/wipe", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ confirm: "APAGAR" }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    message?: string;
+  };
+  if (!res.ok) {
+    return {
+      ok: false,
+      message: body.message || `HTTP ${res.status}`,
+    };
+  }
+  return { ok: true, message: body.message || "Banco limpo." };
+}
