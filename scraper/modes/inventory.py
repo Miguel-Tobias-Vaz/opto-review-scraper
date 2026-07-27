@@ -1,4 +1,4 @@
-﻿"""
+"""
 Varredura de listagem sem coletar produtos.
 
 inventory  abre uma página por categoria e lê o total que a própria loja anuncia
@@ -215,7 +215,10 @@ def _scan_category_deep(
         _pause()
 
         cards = extract_product_cards(
-            page, store_module=store_module, max_items=MAX_PRODUCTS_PER_PAGE
+            page,
+            store_module=store_module,
+            # Terabyte acumula no DOM via "ver mais" — sem teto de 60
+            max_items=None if store_name == "terabyte" else MAX_PRODUCTS_PER_PAGE,
         )
         novos = 0
         for card in cards:
@@ -226,19 +229,24 @@ def _scan_category_deep(
             novos += 1
             if card.get("esgotado"):
                 entry["esgotados"] += 1
+                continue
+            # Só disponíveis entram no plano de coleta / amostra de PDP
             _count_fields(entry, card)
             if len(primeiros) < SCANNER_PDP_SAMPLE:
                 primeiros.append(link)
 
         entry["paginas"] = page_no
         entry["itens_contados"] = len(seen)
+        entry["itens"] = max(0, len(seen) - entry["esgotados"])
         log.info(
-            "%s | pagina/lote %02d: %d cards (%d novos, %d unicos)",
+            "%s | pagina/lote %02d: %d cards (%d novos, %d unicos, %d disponiveis, %d esgotados)",
             store_name,
             page_no,
             len(cards),
             novos,
             len(seen),
+            entry["itens"],
+            entry["esgotados"],
         )
 
         if store_name == "terabyte":
@@ -333,7 +341,9 @@ def run_inventory(
                 seen, primeiros = _scan_category_deep(
                     listing_page, store_name, store_module, entry, progress
                 )
-                entry["itens"] = len(seen)
+                # Plano = só disponíveis (esgotados ficam em entry["esgotados"])
+                entry["itens"] = max(0, len(seen) - entry["esgotados"])
+                entry["itens_contados"] = len(seen)
                 if primeiros and detail_page is not None:
                     _sample_pdps(
                         detail_page,
@@ -343,20 +353,42 @@ def run_inventory(
                         tag=f"{store_name}_{category_name}",
                     )
             else:
-                links = extract_listing_links(listing_page, store_module)
-                entry["itens_contados"] = len(links)
+                # Inventory raso: amostra a 1ª página e estima disponíveis
+                # (anunciado costuma incluir esgotados).
+                cards = extract_product_cards(
+                    listing_page,
+                    store_module=store_module,
+                    max_items=None if store_name == "terabyte" else MAX_PRODUCTS_PER_PAGE,
+                )
+                vistos = len(cards)
+                esgotados_pagina = sum(1 for c in cards if c.get("esgotado"))
+                disponiveis_pagina = max(0, vistos - esgotados_pagina)
+                entry["itens_contados"] = vistos
                 entry["paginas"] = ultima_pagina or 1
-                entry["itens"] = anunciado or len(links)
+
+                if anunciado and vistos > 0:
+                    ratio = disponiveis_pagina / vistos
+                    entry["itens"] = max(0, int(round(anunciado * ratio)))
+                    entry["esgotados"] = max(0, anunciado - entry["itens"])
+                elif vistos > 0:
+                    entry["itens"] = disponiveis_pagina
+                    entry["esgotados"] = esgotados_pagina
+                else:
+                    links = extract_listing_links(listing_page, store_module)
+                    entry["itens_contados"] = len(links)
+                    entry["itens"] = anunciado or len(links)
+                    entry["esgotados"] = 0
 
             result["total_itens"] += entry["itens"]
             result["total_esgotados"] += entry["esgotados"]
             result["total_paginas"] += entry["paginas"]
 
             log.info(
-                "%s | %s: %d itens (anunciados=%s, vistos=%d) em %d paginas",
+                "%s | %s: %d disponiveis (+%d esgotados) anunciados=%s vistos=%d em %d paginas",
                 store_name,
                 category_name,
                 entry["itens"],
+                entry["esgotados"],
                 entry["itens_anunciados"],
                 entry["itens_contados"],
                 entry["paginas"],
@@ -375,10 +407,11 @@ def run_inventory(
     clear_checkpoint(checkpoint_file)
 
     log.info(
-        "===== %s %s concluido: %d itens em %d categorias (%.1fs) =====",
+        "===== %s %s concluido: %d disponiveis (+%d esgotados) em %d categorias (%.1fs) =====",
         store_name,
         mode_name.upper(),
         result["total_itens"],
+        result["total_esgotados"],
         len(result["categorias"]),
         result["duracao_seg"],
     )

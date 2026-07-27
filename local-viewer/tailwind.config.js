@@ -5,15 +5,17 @@ export default {
   theme: {
     extend: {
       colors: {
+        // Accent = branco / cinza (sem teal)
         accent: {
-          50: "#f0fdfa",
-          100: "#ccfbf1",
-          300: "#5eead4",
-          400: "#2dd4bf",
-          500: "#14b8a6",
-          600: "#0d9488",
-          700: "#0f766e",
-          900: "#134e4a",
+          50: "#fafafa",
+          100: "#f5f5f5",
+          300: "#d4d4d4",
+          400: "#a3a3a3",
+          500: "#ffffff",
+          600: "#e5e5e5",
+          700: "#d4d4d4",
+          800: "#404040",
+          900: "#171717",
         },
       },
     },

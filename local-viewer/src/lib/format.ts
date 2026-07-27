@@ -131,7 +131,25 @@ export function num(value: number | null | undefined): string {
 export function duracao(seconds?: number | null): string {
   if (seconds == null) return "—";
   if (seconds < 60) return `${Math.round(seconds)}s`;
-  const min = Math.floor(seconds / 60);
-  const rest = Math.round(seconds % 60);
-  return rest ? `${min}min ${rest}s` : `${min}min`;
+  const totalMin = Math.floor(seconds / 60);
+  if (totalMin < 60) {
+    const rest = Math.round(seconds % 60);
+    return rest ? `${totalMin}min ${rest}s` : `${totalMin}min`;
+  }
+  const h = Math.floor(totalMin / 60);
+  const min = totalMin % 60;
+  return min ? `${h}h ${min}min` : `${h}h`;
+}
+
+/** Tempo decorrido entre duas datas ISO. Sem `end`, conta até agora. */
+export function duracaoEntre(
+  start?: string | null,
+  end?: string | null
+): string {
+  if (!start) return "—";
+  const inicio = new Date(start).getTime();
+  if (Number.isNaN(inicio)) return "—";
+  const fim = end ? new Date(end).getTime() : Date.now();
+  if (Number.isNaN(fim)) return "—";
+  return duracao(Math.max(0, (fim - inicio) / 1000));
 }

@@ -32,6 +32,7 @@ def build_child_cmd(
     fresh: bool,
     category_filter: Optional[Set[str]],
     product_limit: Optional[int],
+    resume: bool = False,
 ) -> list[str]:
     cmd = [
         sys.executable,
@@ -44,6 +45,8 @@ def build_child_cmd(
     ]
     if fresh:
         cmd.append("--fresh")
+    elif resume:
+        cmd.append("--resume")
     if category_filter:
         cmd.extend(["--category", ",".join(sorted(category_filter))])
     if product_limit is not None:
@@ -96,6 +99,7 @@ def run_stores_sequential(
     *,
     run_store: RunStore,
     fresh: bool = False,
+    resume: bool = False,
     category_filter: Optional[Set[str]] = None,
     product_limit: Optional[int] = None,
 ) -> None:
@@ -111,6 +115,7 @@ def run_stores_sequential(
             store,
             mode,
             fresh=fresh,
+            resume=resume,
             category_filter=category_filter,
             product_limit=product_limit,
         )
@@ -133,6 +138,7 @@ def run_stores_in_parallel(
     mode: str,
     *,
     fresh: bool = False,
+    resume: bool = False,
     category_filter: Optional[Set[str]] = None,
     product_limit: Optional[int] = None,
 ) -> None:
@@ -145,7 +151,7 @@ def run_stores_in_parallel(
     processes = []
     for store in stores:
         process = subprocess.Popen(
-            build_child_cmd(store, mode, fresh, category_filter, product_limit),
+            build_child_cmd(store, mode, fresh, category_filter, product_limit, resume),
             cwd=REPO_ROOT,
             env=env_with_repo_pythonpath(),
         )
@@ -176,6 +182,7 @@ def run_all_stores(
     *,
     run_store: RunStore,
     fresh: bool = False,
+    resume: bool = False,
     category_filter: Optional[Set[str]] = None,
     product_limit: Optional[int] = None,
 ) -> None:
@@ -186,6 +193,7 @@ def run_all_stores(
             mode,
             run_store=run_store,
             fresh=fresh,
+            resume=resume,
             category_filter=category_filter,
             product_limit=product_limit,
         )
@@ -194,6 +202,7 @@ def run_all_stores(
         stores,
         mode,
         fresh=fresh,
+        resume=resume,
         category_filter=category_filter,
         product_limit=product_limit,
     )

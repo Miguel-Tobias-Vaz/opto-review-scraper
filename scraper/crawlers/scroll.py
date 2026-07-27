@@ -34,6 +34,7 @@ def crawl_scroll(ctx: CrawlContext, *, start_pass: int = 1) -> int:
             page_no=None,
             scroll_pass=passes,
             collected_count=ctx.collected_total(),
+            done_links=ctx.done_links,
         )
 
         random_mouse_move(ctx.listing_page)
@@ -63,4 +64,3 @@ def crawl_scroll(ctx: CrawlContext, *, start_pass: int = 1) -> int:
         ctx.flush()
 
     return ctx.collected_in_category
-

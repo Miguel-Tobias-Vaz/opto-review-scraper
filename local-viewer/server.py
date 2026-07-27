@@ -3,17 +3,19 @@ API local do dashboard OPTO — inicia/para o scraper e informa progresso.
 
 Rotas:
   POST /api/scraper/start   {"stores": ["pichau","terabyte"], "mode": "incremental",
-                             "fresh": false, "workersPerStore": 1}
+                             "fresh": false, "resume": true, "workersPerStore": 1}
   POST /api/scraper/stop    {"jobId": "pichau"}  (sem corpo = para tudo)
-  GET  /api/scraper/status
+  GET  /api/scraper/status  (inclui checkpoints para Retomar)
   GET  /api/inventory
 
 Também serve o build do front (local-viewer/dist) se existir.
 Uso: python server.py   (porta 8088, só localhost)
 """
 
+import atexit
 import importlib.util
 import json
+import math
 import mimetypes
 import os
 import subprocess
@@ -29,11 +31,14 @@ DIST = HERE / "dist"
 LOG_DIR = HERE / "logs"
 DATA_DIR = REPO_ROOT / "scraper" / "data"
 CHECKPOINT_DIR = DATA_DIR / "checkpoints"
+PROFILES_DIR = REPO_ROOT / "scraper" / "profiles"
 
-PORT = 8088
+PORT = int(os.environ.get("SCRAPER_API_PORT", "8088"))
 VALID_STORES = ("pichau", "terabyte", "kabum")
 VALID_MODES = ("incremental", "complete", "simple", "inventory", "scanner")
 SCAN_MODES = ("inventory", "scanner")
+# Pichau/Terabyte: 2 workers = mais bloqueio, não mais velocidade útil
+SINGLE_WORKER_STORES = frozenset({"pichau", "terabyte"})
 
 # Fallbacks quando ainda não há inventário para ponderar o progresso
 MAX_PAGES_ESTIMATE = 40
@@ -103,6 +108,73 @@ def _checkpoint_path(store: str, suffix: str) -> Path:
     return CHECKPOINT_DIR / name
 
 
+def _list_checkpoints() -> list[dict]:
+    """Checkpoints em disco — usados pelo botão Retomar no dashboard."""
+    CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
+    out = []
+    for path in sorted(CHECKPOINT_DIR.glob("checkpoint_*.json")):
+        data = _read_json(path)
+        if not data:
+            continue
+        store = str(data.get("store_name") or "").lower()
+        if store not in VALID_STORES:
+            continue
+        stem = path.stem  # checkpoint_pichau or checkpoint_pichau_w1
+        suffix = ""
+        prefix = f"checkpoint_{store}"
+        if stem.startswith(prefix + "_"):
+            suffix = stem[len(prefix) + 1 :]
+        elif stem != prefix:
+            continue
+        out.append(
+            {
+                "store": store,
+                "suffix": suffix,
+                "mode": data.get("mode"),
+                "category": data.get("category_name"),
+                "page": data.get("page_no"),
+                "scroll_pass": data.get("scroll_pass"),
+                "collected": data.get("collected_count"),
+                "updated_at": data.get("updated_at"),
+            }
+        )
+    return out
+
+
+# Fallbacks quando ainda não há inventário para ponderar o progresso
+MAX_PAGES_ESTIMATE = 40
+MAX_SCROLL_ESTIMATE = 10
+# Cards por “página”/lote (Terabyte = cliques em “ver mais”)
+ITEMS_PER_PAGE = {
+    "kabum": 36,
+    "pichau": 36,
+    "terabyte": 55,
+}
+
+
+def _estimate_category_pages(store: str, current: dict, page: int | None) -> int:
+    """
+    Total de páginas/lotes esperado na categoria.
+
+    Terabyte grava paginas=1 no inventário raso (só o 1º lote do “ver mais”).
+    Sem correção, page_no=1 / paginas=1 → 100% no começo da categoria.
+    """
+    stored = int(current.get("paginas") or 0)
+    anunciado = int(current.get("itens_anunciados") or 0)
+    itens = int(current.get("itens") or 0)
+    contados = int(current.get("itens_contados") or 0)
+    target = max(anunciado, itens, contados, 0)
+    per_page = ITEMS_PER_PAGE.get(store, 36)
+    estimated = (
+        max(1, math.ceil(target / per_page)) if target else MAX_PAGES_ESTIMATE
+    )
+    total = max(stored, estimated, int(page or 1), 1)
+    # Inventário com 1 página mas catálogo grande → confiar na estimativa
+    if stored <= 1 and target > per_page:
+        total = max(estimated, int(page or 1), 1)
+    return total
+
+
 def _job_progress(job: dict) -> dict:
     """Progresso de um job, ponderado pelo inventário quando disponível."""
     store = job["store"]
@@ -119,7 +191,8 @@ def _job_progress(job: dict) -> dict:
 
     ck = _read_json(_checkpoint_path(store, job["suffix"]))
     started = job.get("started_at")
-    if ck and started:
+    # Em retomada o checkpoint é anterior ao start — ainda é o progresso válido.
+    if ck and started and not job.get("resume"):
         try:
             updated = datetime.fromisoformat(ck.get("updated_at", ""))
             if updated < started - timedelta(seconds=10):
@@ -144,24 +217,36 @@ def _job_progress(job: dict) -> dict:
     inv = _inventory_for(store) or {}
     inv_cats = inv.get("categorias") or {}
 
-    # Peso de cada categoria: itens do inventário (ou 1 se ainda não inventariado)
-    weights = [max(int((inv_cats.get(c) or {}).get("itens") or 0), 0) for c in planned]
+    # Peso: preferir anunciados (plano real); fallback itens / 1
+    weights = []
+    for c in planned:
+        cat = inv_cats.get(c) or {}
+        w = int(cat.get("itens_anunciados") or cat.get("itens") or 0)
+        weights.append(max(w, 0))
     if not any(weights):
         weights = [1] * len(planned)
 
     current = inv_cats.get(category) or {}
+    running = job.get("proc") is not None and job["proc"].poll() is None
+
     if scroll is not None:
         total_passes = current.get("scroll_passes") or MAX_SCROLL_ESTIMATE
-        frac = min(float(scroll) / max(total_passes, 1), 1.0)
+        frac = min(float(scroll) / max(int(total_passes), 1), 1.0)
     elif page is not None:
-        total_pages = current.get("paginas") or MAX_PAGES_ESTIMATE
+        total_pages = _estimate_category_pages(store, current, page)
         frac = min(float(page) / max(total_pages, 1), 1.0)
+        # Ainda nesta categoria: não fecha em 100% só porque o inventário
+        # tinha 1 página (caso clássico da Terabyte no 1º “ver mais”).
+        if running and frac >= 1.0:
+            frac = 0.92
     else:
         frac = 0.0
 
     done = sum(weights[:idx]) + frac * weights[idx]
     total = sum(weights) or 1
     info["percent"] = round(min(done / total, 1.0) * 100, 1)
+    if running and info["percent"] >= 100.0:
+        info["percent"] = 99.0
     return info
 
 
@@ -203,6 +288,94 @@ def _job_message(job: dict, running: bool) -> str:
     if code == 0:
         return "Concluído com sucesso."
     return f"Terminou com código {code}."
+
+
+def _local_json_counts() -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for store in VALID_STORES:
+        path = DATA_DIR / f"produtos_{store}.json"
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                counts[store] = len(data)
+        except (OSError, json.JSONDecodeError):
+            continue
+    return counts
+
+
+def _detect_blocks(jobs: list[dict]) -> list[dict]:
+    """Sinais de anti-bot / bloqueio nos logs recentes."""
+    markers = (
+        "blocked",
+        "bloqueado",
+        "cloudflare",
+        "indisponível",
+        "indisponivel",
+        "access denied",
+        "captcha",
+        "http 403",
+        "http 429",
+        "timeout",
+    )
+    out = []
+    for job in jobs:
+        hits = []
+        for line in job.get("logs_tail") or []:
+            low = line.lower()
+            if any(m in low for m in markers):
+                hits.append(line.strip()[:160])
+        if hits:
+            out.append(
+                {
+                    "store": job["store"],
+                    "running": job.get("running"),
+                    "samples": hits[-3:],
+                }
+            )
+    return out
+
+
+def _health(jobs_out: list[dict]) -> dict:
+    local = _local_json_counts()
+    supabase: dict[str, int] = {}
+    supabase_error = None
+    try:
+        if str(REPO_ROOT) not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT))
+        from scraper.utils.supabase_client import count_products_by_store, is_configured
+
+        if is_configured():
+            supabase = count_products_by_store(timeout=3.0)
+        else:
+            supabase_error = "Supabase não configurado no server.py"
+    except Exception as e:
+        supabase_error = str(e)[:200]
+
+    lag = []
+    if not supabase_error:
+        for store, local_n in local.items():
+            remote_n = int(supabase.get(store) or 0)
+            diff = local_n - remote_n
+            if diff >= 50:
+                lag.append(
+                    {
+                        "store": store,
+                        "local_json": local_n,
+                        "supabase": remote_n,
+                        "diff": diff,
+                        "hint": "JSON local à frente do Supabase (upsert falhou ou inclui esgotados).",
+                    }
+                )
+
+    return {
+        "local_json": local,
+        "supabase": supabase,
+        "supabase_error": supabase_error,
+        "lag": lag,
+        "blocks": _detect_blocks(jobs_out),
+    }
 
 
 def _status() -> dict:
@@ -261,7 +434,7 @@ def _status() -> dict:
         )
 
     return {
-        "server_version": 3,
+        "server_version": 5,
         "running": any_running,
         "percent": overall,
         "jobs": jobs_out,
@@ -278,12 +451,137 @@ def _status() -> dict:
         "exit_code": first["exit_code"] if first else None,
         "logs_tail": first["logs_tail"] if first else [],
         "inventory": _all_inventories(),
+        "checkpoints": _list_checkpoints(),
+        "health": _health(jobs_out),
     }
 
 
 # ----------------------------------------------------------------------------
 # Start / stop
 # ----------------------------------------------------------------------------
+
+
+_SINGLETON_LOCK_NAMES = (
+    "SingletonLock",
+    "SingletonCookie",
+    "SingletonSocket",
+)
+
+
+def _clear_profile_singleton_locks() -> int:
+    """Remove locks do Chromium que sobram quando o processo é morto à força."""
+    if not PROFILES_DIR.is_dir():
+        return 0
+    removed = 0
+    for name in _SINGLETON_LOCK_NAMES:
+        for path in PROFILES_DIR.glob(f"**/{name}"):
+            try:
+                path.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
+def _kill_orphan_profile_browsers() -> int:
+    """Mata Chromium órfão ainda preso em scraper/profiles (ex.: API reiniciada)."""
+    if not PROFILES_DIR.is_dir():
+        return 0
+
+    marker = str(PROFILES_DIR.resolve()).lower()
+    killed = 0
+
+    if sys.platform == "win32":
+        try:
+            raw = subprocess.check_output(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    (
+                        "Get-CimInstance Win32_Process "
+                        "-Filter \"Name='chrome.exe' OR Name='chromium.exe'\" | "
+                        "Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"
+                    ),
+                ],
+                text=True,
+                timeout=45,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+        except (OSError, subprocess.SubprocessError):
+            raw = ""
+
+        procs: list[dict] = []
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                procs = parsed if isinstance(parsed, list) else [parsed]
+            except json.JSONDecodeError:
+                procs = []
+
+        for proc in procs:
+            cmd = str(proc.get("CommandLine") or "").lower()
+            if marker not in cmd:
+                continue
+            pid = proc.get("ProcessId")
+            if not pid:
+                continue
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/F"],
+                capture_output=True,
+                timeout=15,
+            )
+            killed += 1
+    else:
+        try:
+            raw = subprocess.check_output(
+                ["pgrep", "-af", "chrome|chromium"],
+                text=True,
+                timeout=15,
+                stderr=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError):
+            raw = ""
+        for line in raw.splitlines():
+            if marker not in line.lower():
+                continue
+            parts = line.split(None, 1)
+            if not parts or not parts[0].isdigit():
+                continue
+            subprocess.run(
+                ["kill", "-9", parts[0]],
+                capture_output=True,
+                timeout=10,
+            )
+            killed += 1
+
+    _clear_profile_singleton_locks()
+    return killed
+
+
+def _shutdown_tracked_jobs() -> None:
+    """Ao sair da API: mata scrapers filhos + Chromiums de perfil."""
+    with _lock:
+        jobs = list(_jobs)
+    for job in jobs:
+        try:
+            if job["proc"].poll() is None:
+                _kill(job["proc"])
+        except Exception:
+            pass
+        handle = job.get("log_handle")
+        if handle:
+            try:
+                handle.close()
+            except Exception:
+                pass
+    try:
+        _kill_orphan_profile_browsers()
+    except Exception:
+        pass
+
+
+atexit.register(_shutdown_tracked_jobs)
 
 
 def _split_categories(store: str, workers: int) -> list[list[str] | None]:
@@ -297,7 +595,15 @@ def _split_categories(store: str, workers: int) -> list[list[str] | None]:
     return [b for b in buckets if b]
 
 
-def _spawn(store: str, mode: str, fresh: bool, categories, suffix: str) -> dict:
+def _spawn(
+    store: str,
+    mode: str,
+    fresh: bool,
+    categories,
+    suffix: str,
+    *,
+    resume: bool = False,
+) -> dict:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     job_id = f"{store}_{suffix}" if suffix else store
     log_file = LOG_DIR / f"scraper-run-{job_id}.log"
@@ -316,6 +622,8 @@ def _spawn(store: str, mode: str, fresh: bool, categories, suffix: str) -> dict:
     ]
     if fresh:
         cmd.append("--fresh")
+    elif resume:
+        cmd.append("--resume")
     if categories:
         cmd.extend(["--category", ",".join(categories)])
 
@@ -331,23 +639,15 @@ def _spawn(store: str, mode: str, fresh: bool, categories, suffix: str) -> dict:
     if "cursor-sandbox-cache" in env.get("PLAYWRIGHT_BROWSERS_PATH", ""):
         env.pop("PLAYWRIGHT_BROWSERS_PATH", None)
 
-    # stdin=PIPE (não DEVNULL): no Windows o NUL passa por tty em
-    # sys.stdin.isatty() e o scraper abriria prompt interativo.
+    # stdin=DEVNULL: prompts interativos não travam; --resume/--fresh cobrem o checkpoint.
     proc = subprocess.Popen(
         cmd,
         cwd=str(REPO_ROOT),
         stdout=log_handle,
         stderr=subprocess.STDOUT,
-        stdin=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
         env=env,
     )
-    if proc.stdin:
-        try:
-            proc.stdin.write(b"1\n")  # responde o prompt de checkpoint, se houver
-            proc.stdin.flush()
-        except OSError:
-            pass
-        proc.stdin.close()
 
     return {
         "id": job_id,
@@ -355,6 +655,7 @@ def _spawn(store: str, mode: str, fresh: bool, categories, suffix: str) -> dict:
         "mode": mode,
         "suffix": suffix,
         "categories": categories,
+        "resume": bool(resume) and not fresh,
         "proc": proc,
         "started_at": datetime.now(),
         "finished_at": None,
@@ -386,19 +687,55 @@ def _start(payload: dict) -> tuple[int, dict]:
         return 400, {"ok": False, "message": f"Modo inválido: {mode}"}
 
     fresh = bool(payload.get("fresh", False))
+    resume = bool(payload.get("resume", False))
+    if fresh and resume:
+        return 400, {"ok": False, "message": "Use fresh ou resume, não os dois."}
+
     workers = int(payload.get("workersPerStore", 1) or 1)
     workers = max(1, min(workers, 2))
+
+    # Retomada de um job específico (ex.: pichau_w1 com o mesmo split de categorias)
+    explicit_categories = payload.get("categories")
+    explicit_suffix = str(payload.get("suffix") or "")
 
     with _lock:
         if any(job["proc"].poll() is None for job in _jobs):
             return 409, {"ok": False, "message": "Já existe execução em andamento."}
 
+        # API reiniciada / job morto à força deixa Chromium preso no perfil.
+        orphans = _kill_orphan_profile_browsers()
+
         new_jobs = []
         try:
-            for store in stores:
-                for i, cats in enumerate(_split_categories(store, workers)):
-                    suffix = f"w{i + 1}" if workers > 1 else ""
-                    new_jobs.append(_spawn(store, mode, fresh, cats, suffix))
+            if (
+                resume
+                and len(stores) == 1
+                and explicit_categories is not None
+            ):
+                new_jobs.append(
+                    _spawn(
+                        stores[0],
+                        mode,
+                        fresh,
+                        explicit_categories or None,
+                        explicit_suffix,
+                        resume=True,
+                    )
+                )
+            else:
+                for store in stores:
+                    store_workers = (
+                        1 if store in SINGLE_WORKER_STORES else workers
+                    )
+                    for i, cats in enumerate(
+                        _split_categories(store, store_workers)
+                    ):
+                        suffix = f"w{i + 1}" if store_workers > 1 else ""
+                        new_jobs.append(
+                            _spawn(
+                                store, mode, fresh, cats, suffix, resume=resume
+                            )
+                        )
         except OSError as e:
             for job in new_jobs:
                 job["proc"].kill()
@@ -407,9 +744,14 @@ def _start(payload: dict) -> tuple[int, dict]:
         _jobs.clear()
         _jobs.extend(new_jobs)
 
+    verb = "Retomado" if resume else "Iniciado"
+    extra = f" (limpou {orphans} Chromium órfão(s))" if orphans else ""
     return 200, {
         "ok": True,
-        "message": f"Iniciado: {len(new_jobs)} processo(s) — {', '.join(stores)} ({mode}).",
+        "message": (
+            f"{verb}: {len(new_jobs)} processo(s) — "
+            f"{', '.join(stores)} ({mode}){extra}."
+        ),
     }
 
 
@@ -442,7 +784,12 @@ def _stop(payload: dict) -> tuple[int, dict]:
     for job in targets:
         _kill(job["proc"])
 
-    return 200, {"ok": True, "message": f"{len(targets)} processo(s) interrompido(s)."}
+    orphans = _kill_orphan_profile_browsers()
+    extra = f" + {orphans} Chromium órfão(s)" if orphans else ""
+    return 200, {
+        "ok": True,
+        "message": f"{len(targets)} processo(s) interrompido(s){extra}.",
+    }
 
 
 def _wipe_supabase(payload: dict) -> tuple[int, dict]:
@@ -586,6 +933,14 @@ class _Server(ThreadingHTTPServer):
 
 
 def main():
+    # Sobras de uma API anterior (reinício / kill) não devem travar o próximo start.
+    try:
+        n = _kill_orphan_profile_browsers()
+        if n:
+            print(f"Limpou {n} Chromium órfão(s) de scraper/profiles.")
+    except Exception as e:
+        print(f"Aviso: falha ao limpar Chromiums órfãos: {e}")
+
     server = _Server(("127.0.0.1", PORT), Handler)
     print(f"OPTO API/dashboard em http://localhost:{PORT}")
     print("POST /api/scraper/start | POST /api/scraper/stop | GET /api/scraper/status")
@@ -593,6 +948,8 @@ def main():
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        _shutdown_tracked_jobs()
 
 
 if __name__ == "__main__":

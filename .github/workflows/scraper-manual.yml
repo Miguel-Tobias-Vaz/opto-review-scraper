@@ -70,8 +70,10 @@ jobs:
           LIMIT="${{ github.event.inputs.limit }}"
           CAT="${{ github.event.inputs.category }}"
           if [ -z "$LIMIT" ]; then LIMIT="2"; fi
+          # Manual curto: --fresh. Para retomar após timeout, use Kabum diário.
           CMD=(python -m scraper --store "$STORE" --mode "$MODE" --limit "$LIMIT" --fresh)
           if [ -n "$CAT" ]; then CMD+=(--category "$CAT"); fi
+          echo "Nota: Pichau/Terabyte no Actions costumam bloquear sem SCRAPER_PROXY_URL."
           "${CMD[@]}"
       - name: Publicar JSON
         if: always()

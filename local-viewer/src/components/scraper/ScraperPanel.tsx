@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Play, Square, Loader2, Terminal, Zap } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Play, Square, Loader2, Terminal, Zap, RotateCcw, Clock } from "lucide-react";
 import {
   startScraper,
   stopScraper,
@@ -8,7 +8,12 @@ import {
   type StoreOption,
   type ModeOption,
 } from "../../lib/scraperApi";
-import { STORE_LABELS, labelCategoria, num } from "../../lib/format";
+import {
+  STORE_LABELS,
+  duracaoEntre,
+  labelCategoria,
+  num,
+} from "../../lib/format";
 import { InventoryPlan, ScannerCoverage } from "./InventoryPlan";
 
 const STORES: StoreOption[] = ["pichau", "terabyte", "kabum"];
@@ -47,16 +52,46 @@ interface ScraperPanelProps {
   onChanged: () => void;
 }
 
+/** Re-renderiza a cada segundo para o cronômetro andar entre os polls do status. */
+function useCronometro(ativo: boolean) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!ativo) return;
+    const id = window.setInterval(() => setTick((t) => t + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [ativo]);
+}
+
+/** Início mais antigo e fim mais recente entre os jobs. */
+function janelaDeExecucao(jobs: ScraperJob[]): {
+  inicio: string | null;
+  fim: string | null;
+} {
+  const inicios = jobs.map((j) => j.started_at).filter(Boolean) as string[];
+  if (inicios.length === 0) return { inicio: null, fim: null };
+
+  const inicio = inicios.reduce((a, b) => (a < b ? a : b));
+  if (jobs.some((j) => j.running)) return { inicio, fim: null };
+
+  const fins = jobs.map((j) => j.finished_at).filter(Boolean) as string[];
+  return { inicio, fim: fins.length ? fins.reduce((a, b) => (a > b ? a : b)) : null };
+}
+
 function JobProgress({
   job,
   onStop,
+  onResume,
+  canResume,
   busy,
 }: {
   job: ScraperJob;
   onStop: (jobId: string) => void;
+  onResume: (job: ScraperJob) => void;
+  canResume: boolean;
   busy: boolean;
 }) {
   const percent = Math.min(100, Math.max(0, job.percent));
+  const tempo = duracaoEntre(job.started_at, job.running ? null : job.finished_at);
   const detalhe = [
     job.category ? labelCategoria(job.category) : null,
     job.page != null ? `página ${job.page}` : null,
@@ -67,7 +102,7 @@ function JobProgress({
     .join(" · ");
 
   return (
-    <div className="rounded-lg border border-gray-200 dark:border-gray-800 p-4">
+    <div className="rounded-lg border border-gray-200 dark:border-neutral-800 p-4">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
@@ -77,7 +112,7 @@ function JobProgress({
             </span>
             {job.categories && (
               <span
-                className="ml-2 rounded bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 text-xs font-normal text-gray-600 dark:text-gray-400"
+                className="ml-2 rounded bg-gray-100 dark:bg-neutral-900 px-1.5 py-0.5 text-xs font-normal text-gray-600 dark:text-gray-400"
                 title={job.categories.join(", ")}
               >
                 {job.categories.length} categorias
@@ -88,30 +123,50 @@ function JobProgress({
             {job.running ? detalhe || "iniciando…" : job.message}
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-3">
-          <span className="text-lg font-bold text-accent-600 dark:text-accent-400 tabular-nums">
+        <div className="flex shrink-0 items-center gap-2">
+          {job.started_at && (
+            <span
+              className="flex items-center gap-1 text-xs tabular-nums text-gray-500 dark:text-gray-400"
+              title={job.running ? "Tempo rodando" : "Duração da execução"}
+            >
+              <Clock className="h-3.5 w-3.5" />
+              {tempo}
+            </span>
+          )}
+          <span className="text-lg font-bold text-neutral-900 dark:text-white tabular-nums">
             {percent.toFixed(0)}%
           </span>
-          {job.running && (
+          {job.running ? (
             <button
               onClick={() => onStop(job.id)}
               disabled={busy}
               title="Parar este processo"
-              className="rounded-md border border-rose-300 dark:border-rose-900 p-1.5 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-900/20 disabled:opacity-50"
+              className="rounded-md border border-neutral-400 dark:border-neutral-600 p-1.5 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-900 disabled:opacity-50"
             >
               <Square className="h-3.5 w-3.5" />
             </button>
+          ) : (
+            canResume && (
+              <button
+                onClick={() => onResume(job)}
+                disabled={busy}
+                title="Retomar deste checkpoint"
+                className="rounded-md border border-neutral-400 dark:border-neutral-600 p-1.5 text-neutral-900 dark:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900 disabled:opacity-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </button>
+            )
           )}
         </div>
       </div>
-      <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
+      <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-neutral-800">
         <div
           className={`h-2.5 rounded-full transition-all duration-700 ${
             job.running
-              ? "bg-gradient-to-r from-accent-600 to-accent-400"
+              ? "bg-white"
               : job.exit_code === 0
-                ? "bg-emerald-500"
-                : "bg-rose-500"
+                ? "bg-white"
+                : "bg-neutral-500"
           }`}
           style={{ width: `${Math.max(percent, job.running ? 2 : 0)}%` }}
         />
@@ -132,7 +187,23 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
   const percent = Math.min(100, Math.max(0, status?.percent ?? 0));
   const jobs = status?.jobs ?? [];
   const inventory = status?.inventory ?? {};
+  const checkpoints = status?.checkpoints ?? [];
+  const { inicio, fim } = janelaDeExecucao(jobs);
+  const tempoTotal = duracaoEntre(inicio, fim);
+
+  useCronometro(running);
+
   const modeInfo = MODES.find((m) => m.value === mode);
+  const hasCheckpoint = checkpoints.length > 0;
+  const canResumeSelected = checkpoints.some((ck) =>
+    stores.includes(ck.store as StoreOption)
+  );
+
+  const dualWorkersAllowed = stores.includes("kabum");
+  const effectiveDual = dualWorkersAllowed && duasCategorias;
+  const processos =
+    stores.filter((s) => s === "kabum").length * (effectiveDual ? 2 : 1) +
+    stores.filter((s) => s !== "kabum").length;
 
   function toggleStore(store: StoreOption) {
     setStores((prev) =>
@@ -140,15 +211,46 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
     );
   }
 
-  async function handleStart() {
+  function jobHasCheckpoint(job: ScraperJob): boolean {
+    const suffix = job.id.includes("_") ? job.id.slice(job.store.length + 1) : "";
+    return checkpoints.some(
+      (ck) => ck.store === job.store && (ck.suffix || "") === (suffix || "")
+    );
+  }
+
+  async function handleStart(opts?: { resume?: boolean; fresh?: boolean }) {
     setBusy(true);
     setActionError(null);
     try {
+      const resume = Boolean(opts?.resume);
       await startScraper({
         stores,
         mode,
-        fresh,
-        workersPerStore: duasCategorias ? 2 : 1,
+        fresh: resume ? false : Boolean(opts?.fresh ?? fresh),
+        resume,
+        workersPerStore: effectiveDual ? 2 : 1,
+      });
+      onChanged();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResumeJob(job: ScraperJob) {
+    setBusy(true);
+    setActionError(null);
+    try {
+      const suffix = job.id.includes("_") ? job.id.slice(job.store.length + 1) : "";
+      await startScraper({
+        stores: [job.store as StoreOption],
+        mode: (job.mode as ModeOption) || mode,
+        fresh: false,
+        resume: true,
+        workersPerStore: 1,
+        categories: job.categories,
+        suffix,
       });
       onChanged();
     } catch (e) {
@@ -171,18 +273,54 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
     }
   }
 
-  const processos = stores.length * (duasCategorias ? 2 : 1);
-
   return (
     <div className="space-y-6 max-w-4xl">
       {apiOffline && (
-        <div className="rounded-lg border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-900/20 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">
+        <div className="rounded-lg border border-neutral-400 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-900 px-4 py-3 text-sm text-neutral-800 dark:text-neutral-200">
           API local não encontrada. Rode <code className="font-mono">local-viewer\iniciar.ps1</code>{" "}
           (sobe o <code className="font-mono">server.py</code> na porta 8088).
         </div>
       )}
 
-      <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 shadow-sm">
+      {status?.health?.blocks && status.health.blocks.length > 0 && (
+        <div className="rounded-lg border border-neutral-500 dark:border-neutral-600 bg-neutral-100 dark:bg-neutral-900 px-4 py-3 text-sm text-neutral-800 dark:text-neutral-200">
+          <p className="font-semibold">Possível bloqueio anti-bot</p>
+          <ul className="mt-1 space-y-1 text-xs">
+            {status.health.blocks.map((b) => (
+              <li key={b.store}>
+                <span className="font-medium">{STORE_LABELS[b.store] || b.store}</span>
+                {b.samples[0] ? ` — ${b.samples[0]}` : ""}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-xs opacity-80">
+            Pichau/Terabyte: rode local com perfil quente ou configure{" "}
+            <code className="font-mono">SCRAPER_PROXY_URL</code>.
+          </p>
+        </div>
+      )}
+
+      {status?.health?.lag && status.health.lag.length > 0 && (
+        <div className="rounded-lg border border-neutral-400 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-900 px-4 py-3 text-sm text-neutral-800 dark:text-neutral-200">
+          <p className="font-semibold">Supabase atrasado vs JSON local</p>
+          <ul className="mt-1 space-y-1 text-xs">
+            {status.health.lag.map((l) => (
+              <li key={l.store}>
+                {STORE_LABELS[l.store] || l.store}: JSON {num(l.local_json)} · Supabase{" "}
+                {num(l.supabase)} (+{num(l.diff)})
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {status?.health?.supabase_error && (
+        <div className="rounded-lg border border-gray-300 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-950 px-4 py-3 text-xs text-gray-600 dark:text-gray-400">
+          Health Supabase: {status.health.supabase_error}
+        </div>
+      )}
+
+      <div className="rounded-xl border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-6 shadow-sm">
         <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-4">
           Execução
         </h3>
@@ -200,8 +338,8 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
                 disabled={running}
                 className={`rounded-lg border px-4 py-2 text-sm font-medium transition-colors disabled:opacity-50 ${
                   on
-                    ? "border-accent-500 bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-accent-300"
-                    : "border-gray-200 dark:border-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800"
+                    ? "border-white bg-neutral-100 dark:bg-neutral-900 text-neutral-900 dark:text-white"
+                    : "border-gray-200 dark:border-neutral-800 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-neutral-900"
                 }`}
               >
                 {STORE_LABELS[s]}
@@ -218,7 +356,7 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
             value={mode}
             disabled={running}
             onChange={(e) => setMode(e.target.value as ModeOption)}
-            className="w-full rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 px-3 py-2 text-sm text-gray-900 dark:text-gray-100 disabled:opacity-50"
+            className="w-full rounded-lg border border-gray-200 dark:border-neutral-800 bg-white dark:bg-black px-3 py-2 text-sm text-gray-900 dark:text-gray-100 disabled:opacity-50"
           >
             {MODES.map((m) => (
               <option key={m.value} value={m.value}>
@@ -240,63 +378,99 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
               checked={fresh}
               disabled={running}
               onChange={(e) => setFresh(e.target.checked)}
-              className="h-4 w-4 rounded accent-teal-500"
+              className="h-4 w-4 rounded accent-neutral-100"
             />
             Começar do zero (ignora checkpoint)
           </label>
           <label className="flex items-start gap-2 text-sm text-gray-600 dark:text-gray-400">
             <input
               type="checkbox"
-              checked={duasCategorias}
-              disabled={running}
+              checked={duasCategorias && dualWorkersAllowed}
+              disabled={running || !dualWorkersAllowed}
               onChange={(e) => setDuasCategorias(e.target.checked)}
-              className="mt-0.5 h-4 w-4 rounded accent-teal-500"
+              className="mt-0.5 h-4 w-4 rounded accent-neutral-100 disabled:opacity-50"
             />
             <span>
               <span className="inline-flex items-center gap-1 font-medium text-gray-700 dark:text-gray-300">
-                <Zap className="h-3.5 w-3.5" /> 2 processos por loja
-                (experimental)
+                <Zap className="h-3.5 w-3.5" /> 2 processos (só Kabum)
               </span>
               <br />
-              Divide as categorias em dois navegadores com perfis separados. Dobra
-              a velocidade, mas também o consumo de memória e o risco de bloqueio.
+              {dualWorkersAllowed
+                ? "Divide as categorias da Kabum em dois navegadores. Pichau/Terabyte ficam sempre com 1 worker."
+                : "Disponível apenas com Kabum selecionada. Pichau/Terabyte usam 1 worker (anti-bloqueio)."}
             </span>
           </label>
         </div>
 
+        {hasCheckpoint && !running && (
+          <div className="mt-4 rounded-lg border border-neutral-400 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-900 px-3 py-2 text-xs text-neutral-800 dark:text-neutral-200">
+            Checkpoint salvo
+            {checkpoints.map((ck) => (
+              <span key={`${ck.store}-${ck.suffix}`} className="ml-1">
+                · {STORE_LABELS[ck.store] || ck.store}
+                {ck.category ? ` / ${labelCategoria(ck.category)}` : ""}
+                {ck.page != null ? ` p.${ck.page}` : ""}
+              </span>
+            ))}
+            . Use <strong>Retomar</strong> para continuar de onde parou.
+          </div>
+        )}
+
         <div className="mt-6 flex flex-wrap items-center gap-3">
-          {!running ? (
-            <button
-              onClick={handleStart}
-              disabled={busy || apiOffline || stores.length === 0}
-              className="flex items-center gap-2 rounded-lg bg-accent-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-accent-500 transition-colors disabled:opacity-50"
-            >
-              {busy ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Play className="h-4 w-4" />
-              )}
-              Iniciar {processos > 1 ? `${processos} processos` : "scraper"}
-            </button>
-          ) : (
+          {running ? (
             <button
               onClick={() => handleStop()}
               disabled={busy}
-              className="flex items-center gap-2 rounded-lg bg-rose-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-rose-500 transition-colors disabled:opacity-50"
+              className="flex items-center gap-2 rounded-lg bg-white dark:bg-neutral-950 px-5 py-2.5 text-sm font-semibold text-black dark:text-white shadow-sm border border-neutral-400 dark:border-neutral-600 hover:bg-neutral-100 dark:hover:bg-neutral-900 transition-colors disabled:opacity-50"
             >
               {busy ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <Square className="h-4 w-4" />
               )}
-              Parar tudo
+              Parar
             </button>
+          ) : (
+            <>
+              {canResumeSelected && (
+                <button
+                  onClick={() => handleStart({ resume: true })}
+                  disabled={busy || apiOffline || stores.length === 0}
+                  className="flex items-center gap-2 rounded-lg bg-neutral-900 dark:bg-white px-5 py-2.5 text-sm font-semibold text-white dark:text-black shadow-sm hover:bg-neutral-700 dark:hover:bg-neutral-200 transition-colors disabled:opacity-50"
+                >
+                  {busy ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <RotateCcw className="h-4 w-4" />
+                  )}
+                  Retomar
+                </button>
+              )}
+              <button
+                onClick={() => handleStart({ fresh: canResumeSelected ? true : fresh })}
+                disabled={busy || apiOffline || stores.length === 0}
+                className={`flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold shadow-sm transition-colors disabled:opacity-50 ${
+                  canResumeSelected
+                    ? "border border-gray-300 dark:border-neutral-700 bg-white dark:bg-black text-gray-800 dark:text-gray-100 hover:bg-gray-50 dark:hover:bg-gray-900"
+                    : "bg-neutral-900 text-white dark:bg-white dark:text-black hover:bg-neutral-700 dark:hover:bg-neutral-200"
+                }`}
+              >
+                {busy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Play className="h-4 w-4" />
+                )}
+                {canResumeSelected
+                  ? "Iniciar do zero"
+                  : `Iniciar ${processos > 1 ? `${processos} processos` : "scraper"}`}
+              </button>
+            </>
           )}
           {running && (
-            <span className="flex items-center gap-2 text-sm text-accent-600 dark:text-accent-400">
+            <span className="flex items-center gap-2 text-sm text-neutral-900 dark:text-white">
               <span className="relative flex h-2.5 w-2.5">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-accent-400 opacity-75" />
-                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-accent-500" />
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-75" />
+                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-white" />
               </span>
               {jobs.filter((j) => j.running).length} processo(s) rodando
             </span>
@@ -304,34 +478,45 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
         </div>
 
         {stores.length === 0 && (
-          <p className="mt-3 text-sm text-amber-600 dark:text-amber-400">
+          <p className="mt-3 text-sm text-neutral-600 dark:text-neutral-300">
             Selecione ao menos uma loja.
           </p>
         )}
         {actionError && (
-          <p className="mt-3 text-sm text-rose-600 dark:text-rose-400">
+          <p className="mt-3 text-sm text-neutral-700 dark:text-neutral-300">
             {actionError}
           </p>
         )}
       </div>
 
-      <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 shadow-sm">
+      <div className="rounded-xl border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-6 shadow-sm">
         <div className="flex items-center justify-between mb-3">
           <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
             Progresso
           </h3>
-          <span className="text-2xl font-bold text-accent-600 dark:text-accent-400 tabular-nums">
-            {percent.toFixed(0)}%
-          </span>
+          <div className="flex items-center gap-3">
+            {inicio && (
+              <span
+                className="flex items-center gap-1.5 text-sm tabular-nums text-gray-600 dark:text-gray-400"
+                title={running ? "Tempo rodando" : "Duração da última execução"}
+              >
+                <Clock className="h-4 w-4" />
+                {tempoTotal}
+              </span>
+            )}
+            <span className="text-2xl font-bold text-neutral-900 dark:text-white tabular-nums">
+              {percent.toFixed(0)}%
+            </span>
+          </div>
         </div>
-        <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-4 overflow-hidden">
+        <div className="w-full bg-gray-200 dark:bg-neutral-800 rounded-full h-4 overflow-hidden">
           <div
             className={`h-4 rounded-full transition-all duration-700 ${
               running
-                ? "bg-gradient-to-r from-accent-600 to-accent-400"
+                ? "bg-white"
                 : percent >= 100
-                  ? "bg-emerald-500"
-                  : "bg-accent-600"
+                  ? "bg-white"
+                  : "bg-white"
             }`}
             style={{ width: `${Math.max(percent, running ? 2 : 0)}%` }}
           />
@@ -346,8 +531,10 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
               <JobProgress
                 key={job.id}
                 job={job}
-                busy={busy}
+                busy={busy || running}
+                canResume={!running && jobHasCheckpoint(job)}
                 onStop={handleStop}
+                onResume={handleResumeJob}
               />
             ))}
           </div>
@@ -364,7 +551,7 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
       <ScannerCoverage inventory={inventory} />
 
       {jobs.some((j) => j.logs_tail.length > 0) && (
-        <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 shadow-sm">
+        <div className="rounded-xl border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-6 shadow-sm">
           <h3 className="flex items-center gap-2 text-lg font-semibold text-gray-900 dark:text-gray-100 mb-3">
             <Terminal className="h-4 w-4" /> Log
           </h3>
@@ -377,7 +564,7 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
                     {STORE_LABELS[job.store] || job.store}
                     {job.categories && ` (${job.categories.length} categorias)`}
                   </p>
-                  <pre className="max-h-60 overflow-auto rounded-lg bg-gray-50 dark:bg-gray-950 p-4 text-xs leading-relaxed text-gray-700 dark:text-gray-300 whitespace-pre-wrap">
+                  <pre className="max-h-60 overflow-auto rounded-lg bg-gray-50 dark:bg-black p-4 text-xs leading-relaxed text-gray-700 dark:text-gray-300 whitespace-pre-wrap">
                     {job.logs_tail.join("\n")}
                   </pre>
                 </div>

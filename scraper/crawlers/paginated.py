@@ -42,6 +42,7 @@ def crawl_paginated(
             page_no=page_no,
             scroll_pass=None,
             collected_count=ctx.collected_total(),
+            done_links=ctx.done_links,
         )
 
         random_mouse_move(ctx.listing_page)
@@ -68,6 +69,17 @@ def crawl_paginated(
                 product,
                 f"{ctx.store_name}_{ctx.category_name}_p{page_no:02d}_i{idx:02d}",
             )
+            if len(ctx.done_links) % 5 == 0:
+                save_checkpoint(
+                    checkpoint_file=ctx.checkpoint_file,
+                    store_name=ctx.store_name,
+                    category_name=ctx.category_name,
+                    mode=ctx.mode,
+                    page_no=page_no,
+                    scroll_pass=None,
+                    collected_count=ctx.collected_total(),
+                    done_links=ctx.done_links,
+                )
 
         if ctx.limit_reached():
             ctx.flush()
@@ -86,9 +98,10 @@ def crawl_paginated(
         ):
             break
 
+        ctx.done_links.clear()
+        ctx.skip_links.clear()
         page_no += 1
         random_delay()
 
     ctx.flush()
     return ctx.collected_in_category
-

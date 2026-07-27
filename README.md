@@ -118,6 +118,8 @@ Sem `.env` os JSONs ainda são salvos em `scraper/data/produtos_<loja>.json`.
 | `SCRAPER_CI=1` | Delays menores (GitHub Actions) |
 | `SCRAPER_PROFILE_SUFFIX` | Sufixo do perfil (workers paralelos) |
 | `SCRAPER_PROXY_URL` | Proxy opcional (`http://usuario:senha@host:porta`) |
+| `SCRAPER_MAX_FLUSH_ERRORS` | Abortar após N falhas de upsert/webhook (padrão 3) |
+| `SCRAPER_CI_LISTING_ONLY_STORES` | Lojas sem PDP no CI (padrão `pichau,terabyte`) |
 
 ---
 
@@ -138,6 +140,15 @@ python scripts/import_to_supabase.py
 
 Repo **público** = minutos ilimitados.
 
+Timeout por execução: **6h**. Checkpoint por onda é **retomado** (`--resume` + cache)
+se o job estourar o timeout — use `fresh: true` no disparo manual para zerar.
+
+**Pichau / Terabyte:** rode no PC local (anti-bot + perfil Chromium em
+`scraper/profiles/`). No Actions elas caem para listagem-only em `complete`
+(`SCRAPER_CI_LISTING_ONLY_STORES=pichau,terabyte`). Para tentar PDP no CI,
+cadastre o secret `SCRAPER_PROXY_URL` e esvazie essa env. Evite 2 workers nessas
+lojas — aumenta bloqueio.
+
 Secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, opcionalmente
 `SCRAPER_API_URL`, `SCRAPER_API_KEY` e `SCRAPER_PROXY_URL`.
 
@@ -145,9 +156,8 @@ CI roda Kabum **2× por dia** (categorias diferentes):
 - **06:00 BRT** — periféricos (`teclado`, `fone_de_ouvido`, `mouse`, `monitores`)
 - **18:00 BRT** — hardware (`processadores`, `placa_mae`, `memorias`, `placa_de_video`, `ssd`, `fonte`)
 
-Timeout por execução: **6h**. Pichau/Terabyte ficam no PC local (anti-bot + perfil persistente).
-Para experimentar essas lojas no Actions, configure o proxy opcional; os
-workflows usam pelo menos 2 tentativas por PDP.
+Cada onda reconcilia estoque **só das categorias da fatia** (itens que sumiram
+da vitrine ficam `disponivel=false`).
 
 ### Qualidade local
 

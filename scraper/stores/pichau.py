@@ -12,14 +12,17 @@ PRODUCT_SELECTORS = {
     "list_image": "article img[src], img[src*='pichau'], img[src]",
     "list_price": (
         "[class*='price_vista'], [class*='priceVista'], "
-        "[data-cy*='price'], [class*='price-vista']"
+        "[class*='price-vista']"
     ),
     "list_old_price": "[class*='strikeThrough'], [class*='old-price'], s, del",
 
     # PÁGINA DO PRODUTO
     "product_name": "h1[data-cy='product-page-title'], h1",
     "product_image": "meta[property='og:image']",
-    "detail_price": "[class*='price_vista'], [class*='priceVista'], [data-cy*='price']",
+    "detail_price": (
+        "[class*='price_vista'], [class*='priceVista'], "
+        "[class*='PriceVista']"
+    ),
     "detail_total_price": "[class*='price_total'], [class*='priceTotal']",
 
     # PAGINAÇÃO — MUI usa <a>, e ir direto para ?page=N por URL é redirecionado
@@ -30,8 +33,15 @@ PRODUCT_SELECTORS = {
         ".MuiPagination-root a[aria-label*='next'], .MuiPagination-root button[aria-label*='next']"
     ),
 
-    # ESTOQUE
-    "stock_check": "text=Indisponível, text=Esgotado, text=Sem estoque, text=Produto indisponível",
+    # ESTOQUE (PDP) — botão cinza "ESGOTADO" / texto "PRODUTO INDISPONÍVEL"
+    # (vírgulas em text= não funcionam bem no query_selector; usamos lista no extractor)
+    "stock_check": (
+        "button:has-text('ESGOTADO'), "
+        "button:has-text('PRODUTO INDISPONÍVEL'), "
+        "[class*='outOfStock'], [class*='out-of-stock'], "
+        "[class*='soldOut'], [class*='sold-out'], "
+        "[data-cy*='unavailable'], [data-cy*='out-of-stock']"
+    ),
 }
 
 # INFORMAÇÕES ADICIONAIS: table.table-specification (th/td) pode ficar fora do card principal;
@@ -53,6 +63,8 @@ SPECS_EXTRACTION = {
 
 STOCK_KEYWORDS = [
     "esgotado",
+    "produto indisponível",
+    "produto indisponivel",
     "indisponível",
     "indisponivel",
     "sem estoque",

@@ -1,5 +1,8 @@
 """
-Abertura de PDP com retentativas quando specs vazias ou erro transitório (timeout, etc.).
+Abertura de PDP com retentativas em erros transitórios (timeout, etc.).
+
+Specs vazias não disparam retentativa: muitas PDPs da Kabum simplesmente
+não expõem tabela de especificações; reabrir a página só dobra o tempo.
 """
 
 from __future__ import annotations
@@ -33,6 +36,8 @@ def fetch_product_details_with_retry(
 
     Retorna (details, retries) onde retries = tentativas extras após a primeira.
     None se todas as tentativas falharem com exceção.
+
+    Página aberta com sucesso (mesmo sem specs) NÃO é retentada.
     """
     attempts = max(1, max_attempts if max_attempts is not None else PDP_MAX_ATTEMPTS)
     retries = 0
@@ -57,20 +62,9 @@ def fetch_product_details_with_retry(
                     logger.info("PDP ok na tentativa %s/%s: %s", attempt, attempts, link)
                 return details, retries
 
-            if attempt < attempts:
-                retries += 1
-                logger.warning(
-                    "PDP sem especificacoes (tentativa %s/%s), retentando: %s",
-                    attempt,
-                    attempts,
-                    link,
-                )
-                random_delay()
-                continue
-
+            # Página carregou, mas sem tabela de specs — grava com o que veio.
             logger.warning(
-                "PDP sem especificacoes apos %s tentativas (produto segue so com titulo): %s",
-                attempts,
+                "PDP sem especificacoes (produto segue so com titulo): %s",
                 link,
             )
             return details, retries

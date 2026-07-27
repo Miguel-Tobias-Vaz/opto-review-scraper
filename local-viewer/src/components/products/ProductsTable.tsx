@@ -189,12 +189,12 @@ export function ProductsTable({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Buscar por nome, marca, specs (DPI, socket…)…"
-          className="flex-1 min-w-56 rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-3 py-2 text-sm text-gray-900 dark:text-gray-100 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-accent-500"
+          className="flex-1 min-w-56 rounded-lg border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 px-3 py-2 text-sm text-gray-900 dark:text-gray-100 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-white"
         />
         <select
           value={filterLoja}
           onChange={(e) => setFilterLoja(e.target.value)}
-          className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-3 py-2 text-sm text-gray-900 dark:text-gray-100"
+          className="rounded-lg border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 px-3 py-2 text-sm text-gray-900 dark:text-gray-100"
         >
           <option value="">Todas as lojas</option>
           {lojas.map((l) => (
@@ -206,7 +206,7 @@ export function ProductsTable({
         <select
           value={filterCat}
           onChange={(e) => setFilterCat(e.target.value)}
-          className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-3 py-2 text-sm text-gray-900 dark:text-gray-100"
+          className="rounded-lg border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 px-3 py-2 text-sm text-gray-900 dark:text-gray-100"
         >
           <option value="">Todas categorias</option>
           {cats.map((c) => (
@@ -220,8 +220,8 @@ export function ProductsTable({
           title="Mostra só produtos encontrados em 2 ou mais lojas"
           className={`rounded-lg border px-3 py-2 text-sm transition-colors ${
             multiStoreOnly
-              ? "border-accent-500 bg-accent-50 dark:bg-accent-900/30 text-accent-700 dark:text-accent-300"
-              : "border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100"
+              ? "border-white bg-neutral-100 dark:bg-neutral-900 text-neutral-900 dark:text-white"
+              : "border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100"
           }`}
         >
           2+ lojas
@@ -234,7 +234,7 @@ export function ProductsTable({
             onMultiStoreOnlyChange?.(false);
             onSelect(null);
           }}
-          className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-3 py-2 text-sm text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100 transition-colors"
+          className="rounded-lg border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 px-3 py-2 text-sm text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100 transition-colors"
         >
           Limpar filtros
         </button>
@@ -242,7 +242,7 @@ export function ProductsTable({
           onClick={wipeDatabase}
           disabled={wiping}
           title="Apaga todos os produtos do Supabase"
-          className="flex items-center gap-2 rounded-lg border border-rose-300 dark:border-rose-900 bg-rose-50 dark:bg-rose-900/20 px-3 py-2 text-sm text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/40 transition-colors disabled:opacity-50"
+          className="flex items-center gap-2 rounded-lg border border-neutral-500 dark:border-neutral-600 bg-neutral-100 dark:bg-neutral-900 px-3 py-2 text-sm text-neutral-700 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-800 transition-colors disabled:opacity-50"
         >
           <Trash2 className="h-4 w-4" />
           Limpar banco
@@ -250,12 +250,12 @@ export function ProductsTable({
       </div>
 
       {(error || wipeMsg) && (
-        <div className="rounded-lg border border-rose-300 dark:border-rose-900 bg-rose-50 dark:bg-rose-900/20 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
+        <div className="rounded-lg border border-neutral-500 dark:border-neutral-600 bg-neutral-100 dark:bg-neutral-900 px-4 py-3 text-sm text-neutral-800 dark:text-neutral-200">
           {error || wipeMsg}
         </div>
       )}
       {warning && (
-        <div className="rounded-lg border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-900/20 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">
+        <div className="rounded-lg border border-neutral-400 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-900 px-4 py-3 text-sm text-neutral-800 dark:text-neutral-200">
           {warning}
         </div>
       )}
@@ -273,7 +273,7 @@ export function ProductsTable({
             <button
               onClick={() => setPage((current) => Math.max(1, current - 1))}
               disabled={page === 1}
-              className="rounded border border-gray-200 dark:border-gray-800 p-1.5 disabled:opacity-40"
+              className="rounded border border-gray-200 dark:border-neutral-800 p-1.5 disabled:opacity-40"
               title="Página anterior"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
@@ -284,7 +284,7 @@ export function ProductsTable({
             <button
               onClick={() => setPage((current) => Math.min(pageCount, current + 1))}
               disabled={page === pageCount}
-              className="rounded border border-gray-200 dark:border-gray-800 p-1.5 disabled:opacity-40"
+              className="rounded border border-gray-200 dark:border-neutral-800 p-1.5 disabled:opacity-40"
               title="Próxima página"
             >
               <ChevronRight className="h-3.5 w-3.5" />
@@ -294,10 +294,10 @@ export function ProductsTable({
       </div>
 
       <div className={`grid gap-6 ${selected ? "lg:grid-cols-[1fr_380px]" : ""}`}>
-        <div className="overflow-auto rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm">
+        <div className="overflow-auto rounded-xl border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 shadow-sm">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-gray-200 dark:border-gray-800 text-left">
+              <tr className="border-b border-gray-200 dark:border-neutral-800 text-left">
                 {COLUMNS.map((col) => (
                   <th
                     key={col.label}
@@ -331,10 +331,10 @@ export function ProductsTable({
                   <tr
                     key={row.id}
                     onClick={() => onSelect(row)}
-                    className={`border-b border-gray-100 dark:border-gray-800/60 cursor-pointer transition-colors ${
+                    className={`border-b border-gray-100 dark:border-neutral-800/60 cursor-pointer transition-colors ${
                       isSelected
-                        ? "bg-accent-50 dark:bg-accent-900/30"
-                        : "hover:bg-gray-50 dark:hover:bg-gray-800/60"
+                        ? "bg-neutral-100 dark:bg-neutral-900"
+                        : "hover:bg-gray-50 dark:hover:bg-neutral-900/60"
                     }`}
                   >
                     <td className="px-3 py-2">
@@ -363,8 +363,8 @@ export function ProductsTable({
                         title={row.lojas_lista || "Só nesta loja"}
                         className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-medium ${
                           (row.qtd_lojas ?? 1) >= 2
-                            ? "bg-accent-500 text-white"
-                            : "bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400"
+                            ? "bg-neutral-900 text-white dark:bg-white dark:text-black"
+                            : "bg-gray-100 dark:bg-neutral-900 text-gray-600 dark:text-gray-400"
                         }`}
                       >
                         {row.qtd_lojas ?? 1}
@@ -383,7 +383,7 @@ export function ProductsTable({
                         </div>
                       )}
                       {row.tem_desconto && (
-                        <span className="text-xs font-medium text-emerald-500">
+                        <span className="text-xs font-medium text-neutral-400">
                           -{row.desconto_percentual ?? "?"}%
                         </span>
                       )}
@@ -395,7 +395,7 @@ export function ProductsTable({
                             <span
                               key={k}
                               title={`${labelSpec(k)}: ${formatSpecValue(v)}`}
-                              className="rounded bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 text-xs text-gray-600 dark:text-gray-400"
+                              className="rounded bg-gray-100 dark:bg-neutral-900 px-1.5 py-0.5 text-xs text-gray-600 dark:text-gray-400"
                             >
                               {labelSpec(k)}:{" "}
                               <strong className="text-gray-900 dark:text-gray-200">
@@ -431,7 +431,7 @@ export function ProductsTable({
 
 function Badge({ children }: { children: React.ReactNode }) {
   return (
-    <span className="rounded-full bg-gray-100 dark:bg-gray-800 px-2.5 py-0.5 text-xs font-medium text-gray-600 dark:text-gray-300">
+    <span className="rounded-full bg-gray-100 dark:bg-neutral-900 px-2.5 py-0.5 text-xs font-medium text-gray-600 dark:text-gray-300">
       {children}
     </span>
   );
@@ -448,7 +448,7 @@ export function ProductDetail({
   const entries = specsEntries(specs);
 
   return (
-    <aside className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 shadow-sm h-fit sticky top-6">
+    <aside className="rounded-xl border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-5 shadow-sm h-fit sticky top-6">
       <div className="flex items-start justify-between gap-2 mb-3">
         <h2 className="text-base font-semibold text-gray-900 dark:text-gray-100">
           {row.nome_limpo || row.nome_original}
@@ -496,14 +496,14 @@ export function ProductDetail({
           href={row.link}
           target="_blank"
           rel="noopener"
-          className="mb-4 inline-flex items-center gap-1.5 text-sm font-medium text-accent-600 dark:text-accent-400 hover:underline"
+          className="mb-4 inline-flex items-center gap-1.5 text-sm font-medium text-neutral-900 dark:text-white hover:underline"
         >
           Abrir na loja <ExternalLink className="h-3.5 w-3.5" />
         </a>
       )}
       <h3 className="mt-2 mb-2 text-sm font-semibold text-gray-900 dark:text-gray-100">
         Especificações técnicas{" "}
-        <span className="rounded-full bg-gray-100 dark:bg-gray-800 px-2 py-0.5 text-xs text-gray-600 dark:text-gray-300">
+        <span className="rounded-full bg-gray-100 dark:bg-neutral-900 px-2 py-0.5 text-xs text-gray-600 dark:text-gray-300">
           {entries.length}
         </span>
       </h3>
@@ -519,7 +519,7 @@ export function ProductDetail({
               {entries.map(([k, v]) => (
                 <tr
                   key={k}
-                  className="border-b border-gray-100 dark:border-gray-800/60"
+                  className="border-b border-gray-100 dark:border-neutral-800/60"
                 >
                   <th className="py-1.5 pr-2 text-left font-medium text-gray-500 dark:text-gray-400 align-top">
                     {labelSpec(k)}
@@ -535,7 +535,7 @@ export function ProductDetail({
             <summary className="cursor-pointer text-xs text-gray-500 dark:text-gray-400">
               Ver JSON bruto
             </summary>
-            <pre className="mt-2 max-h-64 overflow-auto rounded-lg bg-gray-50 dark:bg-gray-950 p-3 text-xs text-gray-700 dark:text-gray-300">
+            <pre className="mt-2 max-h-64 overflow-auto rounded-lg bg-gray-50 dark:bg-black p-3 text-xs text-gray-700 dark:text-gray-300">
               {JSON.stringify(specs, null, 2)}
             </pre>
           </details>

@@ -51,6 +51,35 @@ export interface StoreInventory {
   categorias: Record<string, InventoryCategory>;
 }
 
+export interface ScraperCheckpoint {
+  store: string;
+  suffix: string;
+  mode: string | null;
+  category: string | null;
+  page: number | null;
+  scroll_pass: number | null;
+  collected: number | null;
+  updated_at: string | null;
+}
+
+export interface ScraperHealth {
+  local_json: Record<string, number>;
+  supabase: Record<string, number>;
+  supabase_error?: string | null;
+  lag: Array<{
+    store: string;
+    local_json: number;
+    supabase: number;
+    diff: number;
+    hint: string;
+  }>;
+  blocks: Array<{
+    store: string;
+    running?: boolean;
+    samples: string[];
+  }>;
+}
+
 export interface ScraperStatus {
   running: boolean;
   percent: number;
@@ -67,6 +96,9 @@ export interface ScraperStatus {
   exit_code: number | null;
   logs_tail: string[];
   inventory: Record<string, StoreInventory>;
+  checkpoints?: ScraperCheckpoint[];
+  health?: ScraperHealth;
+  server_version?: number;
 }
 
 const BASE = "/api/scraper";
@@ -95,7 +127,10 @@ export function startScraper(opts: {
   stores: StoreOption[];
   mode: ModeOption;
   fresh: boolean;
+  resume?: boolean;
   workersPerStore?: number;
+  categories?: string[] | null;
+  suffix?: string;
 }): Promise<{ ok: boolean; message: string }> {
   return req("/start", {
     method: "POST",

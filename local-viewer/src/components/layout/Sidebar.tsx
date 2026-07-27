@@ -28,7 +28,7 @@ export function Sidebar({ page, onNavigate, scraperRunning }: SidebarProps) {
     <nav
       className={`sticky top-0 h-screen shrink-0 border-r transition-all duration-300 ease-in-out ${
         open ? "w-64" : "w-16"
-      } border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-2 shadow-sm`}
+      } border-gray-200 dark:border-neutral-800 bg-white dark:bg-black p-2 shadow-sm`}
     >
       <TitleSection open={open} />
 
@@ -42,8 +42,8 @@ export function Sidebar({ page, onNavigate, scraperRunning }: SidebarProps) {
               onClick={() => onNavigate(id)}
               className={`relative flex h-11 w-full items-center rounded-md transition-all duration-200 ${
                 isSelected
-                  ? "bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-accent-300 shadow-sm border-l-2 border-accent-500"
-                  : "text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-200"
+                  ? "bg-neutral-100 dark:bg-neutral-900 text-neutral-900 dark:text-white shadow-sm border-l-2 border-white"
+                  : "text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-neutral-900 hover:text-gray-900 dark:hover:text-gray-200"
               }`}
             >
               <div className="grid h-full w-12 place-content-center">
@@ -55,8 +55,8 @@ export function Sidebar({ page, onNavigate, scraperRunning }: SidebarProps) {
                   className={`absolute ${open ? "right-3" : "right-1 top-1"} flex h-2.5 w-2.5`}
                   title="Scraper rodando"
                 >
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-accent-400 opacity-75" />
-                  <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-accent-500" />
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-75" />
+                  <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-white" />
                 </span>
               )}
             </button>
@@ -71,21 +71,19 @@ export function Sidebar({ page, onNavigate, scraperRunning }: SidebarProps) {
 
 function TitleSection({ open }: { open: boolean }) {
   return (
-    <div className="mb-6 border-b border-gray-200 dark:border-gray-800 pb-4">
-      <div className="flex items-center justify-between rounded-md p-2">
-        <div className="flex items-center gap-3">
-          <Logo />
-          {open && (
-            <div>
-              <span className="block text-sm font-semibold text-gray-900 dark:text-gray-100">
-                OPTO <span className="text-accent-500">Review</span>
-              </span>
-              <span className="block text-xs text-gray-500 dark:text-gray-400">
-                Painel local
-              </span>
-            </div>
-          )}
-        </div>
+    <div className="mb-5 border-b border-neutral-200 dark:border-neutral-800 pb-4">
+      <div className={`flex items-center gap-3 ${open ? "px-2 py-1" : "justify-center py-1"}`}>
+        <Logo />
+        {open && (
+          <div className="min-w-0">
+            <p className="text-[15px] font-semibold tracking-tight text-black dark:text-white">
+              OPTO
+            </p>
+            <p className="text-[11px] font-medium tracking-[0.14em] uppercase text-neutral-500 dark:text-neutral-400">
+              Review
+            </p>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -93,13 +91,11 @@ function TitleSection({ open }: { open: boolean }) {
 
 function Logo() {
   return (
-    <div className="grid size-10 shrink-0 place-content-center overflow-hidden rounded-lg bg-black shadow-sm ring-1 ring-gray-200 dark:ring-gray-700">
-      <img
-        src="/logo-opto.png"
-        alt="OPTO"
-        className="h-10 w-10 object-cover"
-      />
-    </div>
+    <img
+      src="/logo-opto-bw.png"
+      alt="OPTO"
+      className="size-9 shrink-0 rounded-lg object-cover ring-1 ring-neutral-200 dark:ring-neutral-700"
+    />
   );
 }
 
@@ -113,7 +109,7 @@ function ToggleClose({
   return (
     <button
       onClick={() => setOpen(!open)}
-      className="absolute bottom-0 left-0 right-0 border-t border-gray-200 dark:border-gray-800 transition-colors hover:bg-gray-50 dark:hover:bg-gray-800"
+      className="absolute bottom-0 left-0 right-0 border-t border-gray-200 dark:border-neutral-800 transition-colors hover:bg-gray-50 dark:hover:bg-neutral-900"
     >
       <div className="flex items-center p-3">
         <div className="grid size-10 place-content-center">

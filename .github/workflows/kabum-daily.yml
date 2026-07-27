@@ -1,5 +1,6 @@
 # Kabum diário — modo incremental (Supabase = fonte da verdade).
 # Duas janelas por dia, categorias diferentes, para caber no timeout do Actions.
+# Usa --resume + cache de checkpoint: timeout não perde o progresso da onda.
 
 name: Kabum diário (incremental)
 
@@ -11,12 +12,20 @@ on:
     - cron: "0 21 * * *"
   workflow_dispatch:
     inputs:
+      wave:
+        description: Fatia (manual). Agenda ignora este campo.
+        type: choice
+        options:
+          - perifericos
+          - hardware
+          - todas
+        default: perifericos
       limit:
         description: Produtos por categoria (0 = ilimitado)
         type: string
         default: "0"
       category:
-        description: Categorias CSV (vazio = todas)
+        description: Categorias CSV (sobrescreve a fatia se preenchido)
         type: string
         default: ""
       mode:
@@ -26,6 +35,10 @@ on:
           - incremental
           - complete
         default: incremental
+      fresh:
+        description: Ignorar checkpoint (começar do zero)
+        type: boolean
+        default: false
 
 concurrency:
   # Manhã e noite não se cancelam; manuais isolados por categoria
@@ -43,6 +56,7 @@ jobs:
       SCRAPER_PAGE_TIMEOUT_MS: "90000"
       SCRAPER_PDP_MAX_ATTEMPTS: "2"
       SCRAPER_CF_WAIT_SECONDS: "20"
+      SCRAPER_MAX_FLUSH_ERRORS: "3"
       # Opcional: cadastre SCRAPER_PROXY_URL nos Secrets para usar proxy no CI.
       SCRAPER_PROXY_URL: ${{ secrets.SCRAPER_PROXY_URL }}
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -65,48 +79,89 @@ jobs:
           pip install -r requirements.txt
           playwright install chromium --with-deps
 
+      - name: Definir onda
+        id: wave
+        run: |
+          PERIF="teclado,fone_de_ouvido,mouse,monitores"
+          HARD="processadores,placa_mae,memorias,placa_de_video,ssd,fonte"
+
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            case "${{ github.event.schedule }}" in
+              "0 9 * * *")
+                CAT="$PERIF"
+                WAVE="perifericos"
+                ;;
+              "0 21 * * *")
+                CAT="$HARD"
+                WAVE="hardware"
+                ;;
+              *)
+                CAT="$PERIF"
+                WAVE="perifericos"
+                ;;
+            esac
+          else
+            CUSTOM="${{ github.event.inputs.category || '' }}"
+            WAVE_IN="${{ github.event.inputs.wave || 'perifericos' }}"
+            if [ -n "$CUSTOM" ]; then
+              CAT="$CUSTOM"
+              WAVE="custom"
+            elif [ "$WAVE_IN" = "hardware" ]; then
+              CAT="$HARD"
+              WAVE="hardware"
+            elif [ "$WAVE_IN" = "todas" ]; then
+              CAT=""
+              WAVE="todas"
+            else
+              CAT="$PERIF"
+              WAVE="perifericos"
+            fi
+          fi
+
+          echo "wave=$WAVE" >> "$GITHUB_OUTPUT"
+          echo "categories=$CAT" >> "$GITHUB_OUTPUT"
+          echo "Categorias: ${CAT:-todas} (onda=$WAVE)"
+
+      - name: Restaurar checkpoint
+        if: ${{ github.event.inputs.fresh != true }}
+        uses: actions/cache/restore@v4
+        with:
+          path: scraper/data/checkpoints
+          key: kabum-ck-${{ steps.wave.outputs.wave }}-${{ github.run_id }}
+          restore-keys: |
+            kabum-ck-${{ steps.wave.outputs.wave }}-
+
       - name: Scraper Kabum
         id: scrape
         run: |
           MODE="${{ github.event.inputs.mode || 'incremental' }}"
           LIMIT="${{ github.event.inputs.limit || '0' }}"
           if [ -z "$LIMIT" ]; then LIMIT="0"; fi
+          CAT="${{ steps.wave.outputs.categories }}"
+          FRESH="${{ github.event.inputs.fresh }}"
 
-          # Agenda: fatia automática por horário. Manual: usa input (vazio = todas).
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            case "${{ github.event.schedule }}" in
-              "0 9 * * *")
-                CAT="teclado,fone_de_ouvido,mouse,monitores"
-                WAVE="perifericos"
-                ;;
-              "0 21 * * *")
-                CAT="processadores,placa_mae,memorias,placa_de_video,ssd,fonte"
-                WAVE="hardware"
-                ;;
-              *)
-                CAT=""
-                WAVE="todas"
-                ;;
-            esac
+          if [ "$FRESH" = "true" ]; then
+            CMD=(python -m scraper --store kabum --mode "$MODE" --limit "$LIMIT" --fresh)
           else
-            CAT="${{ github.event.inputs.category || '' }}"
-            WAVE="${CAT:-todas}"
+            CMD=(python -m scraper --store kabum --mode "$MODE" --limit "$LIMIT" --resume)
           fi
-
-          echo "wave=$WAVE" >> "$GITHUB_OUTPUT"
-          echo "Categorias: ${CAT:-todas}"
-
-          CMD=(python -m scraper --store kabum --mode "$MODE" --limit "$LIMIT" --fresh)
           if [ -n "$CAT" ]; then
             CMD+=(--category "$CAT")
           fi
           "${CMD[@]}"
 
+      - name: Salvar checkpoint
+        if: ${{ always() && github.event.inputs.fresh != true }}
+        uses: actions/cache/save@v4
+        with:
+          path: scraper/data/checkpoints
+          key: kabum-ck-${{ steps.wave.outputs.wave }}-${{ github.run_id }}
+
       - name: Publicar JSON
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: produtos-kabum-${{ steps.scrape.outputs.wave || 'run' }}-${{ github.run_number }}
+          name: produtos-kabum-${{ steps.wave.outputs.wave || 'run' }}-${{ github.run_number }}
           path: scraper/data/produtos_kabum.json
           if-no-files-found: warn
           retention-days: 7
@@ -115,8 +170,17 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: log-kabum-${{ steps.scrape.outputs.wave || 'run' }}-${{ github.run_number }}
+          name: log-kabum-${{ steps.wave.outputs.wave || 'run' }}-${{ github.run_number }}
           path: scraper/logs/scraper_kabum.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Publicar checkpoint
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: checkpoint-kabum-${{ steps.wave.outputs.wave || 'run' }}-${{ github.run_number }}
+          path: scraper/data/checkpoints/
           if-no-files-found: ignore
           retention-days: 7
 
@@ -124,7 +188,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: debug-kabum-${{ steps.scrape.outputs.wave || 'run' }}-${{ github.run_number }}
+          name: debug-kabum-${{ steps.wave.outputs.wave || 'run' }}-${{ github.run_number }}
           path: scraper/logs/debug/
           if-no-files-found: ignore
           retention-days: 7

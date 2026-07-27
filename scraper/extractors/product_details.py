@@ -34,13 +34,95 @@ def _extract_prices_from_html_text(text: str):
     lowered = text.lower()
 
     # se houver parcelamento, remove o último valor (parcela)
-    if ("x de" in lowered or "em até" in lowered) and len(vals) >= 3:
+    if ("x de" in lowered or "em até" in lowered or "em ate" in lowered) and len(vals) >= 3:
         vals = vals[:-1]
 
     if len(vals) == 1:
         return (vals[0], None)
 
     return (min(vals), max(vals))
+
+
+def _parse_pichau_price_box(text: str):
+    """
+    Extrai à vista/PIX e preço cheio (cartão) do bloco de preços da Pichau.
+
+    Ex.: "à vista R$ 699,99 no PIX ... R$ 823,52 em até 12x de R$ 68,63"
+    """
+    if not text:
+        return None, None
+
+    lowered = text.lower().replace("\xa0", " ")
+
+    # Preço cheio antes de remover parcelas: "R$ 823,52 em até 12x de R$ 68,63"
+    total = None
+    m_total = re.search(
+        r"r\$\s*([\d\.]+,\d{2})\s*em\s*at",
+        lowered,
+        re.I,
+    )
+    if m_total:
+        total = clean_price(m_total.group(1))
+
+    # Remove linhas/trechos de tabela de parcelas ("1x de R$...", "12x de R$...")
+    cleaned_lines = []
+    for line in lowered.splitlines():
+        if re.search(r"^\s*\d+\s*x\s*de\s*r\$", line):
+            continue
+        cleaned_lines.append(line)
+    cleaned = " ".join(cleaned_lines)
+    cleaned = re.sub(r"\d+\s*x\s*de\s*r\$\s*[\d\.]+,\d{2}", " ", cleaned)
+
+    vista = None
+    m_vista = re.search(
+        r"(?:a\s*vista|à\s*vista|no\s*pix)[^\d]{0,40}r\$\s*([\d\.]+,\d{2})",
+        cleaned,
+        re.I,
+    )
+    if not m_vista:
+        m_vista = re.search(
+            r"r\$\s*([\d\.]+,\d{2})\s*(?:no\s*pix|à\s*vista|a\s*vista)",
+            cleaned,
+            re.I,
+        )
+    if m_vista:
+        vista = clean_price(m_vista.group(1))
+
+    if vista is None and total is None:
+        found = re.findall(r"r\$\s*([\d\.]+,\d{2})", cleaned, re.I)
+        vals = [clean_price(x) for x in found]
+        vals = [v for v in vals if v is not None]
+        if len(vals) == 1:
+            return vals[0], None
+        if len(vals) >= 2:
+            # Dois preços principais: menor = PIX, maior = cheio
+            return min(vals[0], vals[1]), max(vals[0], vals[1])
+
+    return vista, total
+
+
+def _first_clean_price_from_selectors(page_or_root, selectors: list[str], *, skip_parcelado: bool = True):
+    for sel in selectors:
+        try:
+            els = page_or_root.query_selector_all(sel) or []
+        except Exception:
+            continue
+        for el in els:
+            try:
+                cls = (el.get_attribute("class") or "").lower()
+                if skip_parcelado and (
+                    "parcelado" in cls or "installment" in cls or "parcela" in cls
+                ):
+                    continue
+                txt = _safe_text(el) or ""
+                if skip_parcelado and re.search(r"\d+\s*x\s*de", txt, re.I):
+                    continue
+                val = clean_price(txt)
+                if val is not None:
+                    return val
+            except Exception:
+                continue
+    return None
 
 
 def _extract_kabum_detail_prices(page, selectors):
@@ -65,23 +147,71 @@ def _extract_kabum_detail_prices(page, selectors):
 
 
 def _extract_pichau_detail_prices(page, selectors):
-    """Pichau — PIX (detail_price) + total/cheio (detail_total_price) como sem desconto."""
-    preco = None
-    preco_sem_desconto = None
-    try:
-        current_el = page.query_selector(selectors.get("detail_price"))
-        if current_el:
-            preco = clean_price(_safe_text(current_el))
-    except Exception:
-        pass
-    try:
-        total_sel = selectors.get("detail_total_price")
-        if total_sel:
-            total_el = page.query_selector(total_sel)
-            if total_el:
-                preco_sem_desconto = clean_price(_safe_text(total_el))
-    except Exception:
-        pass
+    """
+    Pichau — preço à vista/PIX (price_vista) + preço cheio (price_total).
+
+    Nunca usa valor de parcela ("12x de R$ ...").
+    """
+    vista_sels = [
+        s.strip()
+        for s in str(selectors.get("detail_price") or "").split(",")
+        if s.strip() and "data-cy" not in s
+    ] or [
+        "[class*='price_vista']",
+        "[class*='priceVista']",
+    ]
+    total_sels = [
+        s.strip()
+        for s in str(selectors.get("detail_total_price") or "").split(",")
+        if s.strip()
+    ] or [
+        "[class*='price_total']",
+        "[class*='priceTotal']",
+    ]
+
+    preco = _first_clean_price_from_selectors(page, vista_sels)
+    preco_sem_desconto = _first_clean_price_from_selectors(page, total_sels)
+
+    if preco is None or preco_sem_desconto is None:
+        try:
+            box = page.inner_text("main") or ""
+        except Exception:
+            box = ""
+        if not box:
+            try:
+                box = page.inner_text("body") or ""
+            except Exception:
+                box = ""
+        vista, total = _parse_pichau_price_box(box)
+        if preco is None:
+            preco = vista
+        if preco_sem_desconto is None:
+            preco_sem_desconto = total
+
+    # Se ainda assim o "preço" parecer parcela do cheio, corrige via texto.
+    if (
+        preco is not None
+        and preco_sem_desconto is not None
+        and preco_sem_desconto > 0
+        and preco < (preco_sem_desconto / 5.0)
+    ):
+        try:
+            box = page.inner_text("main") or page.inner_text("body") or ""
+        except Exception:
+            box = ""
+        vista, total = _parse_pichau_price_box(box)
+        if vista is not None:
+            preco = vista
+        if total is not None:
+            preco_sem_desconto = total
+
+    if (
+        preco is not None
+        and preco_sem_desconto is not None
+        and preco_sem_desconto <= preco
+    ):
+        preco_sem_desconto = None
+
     return preco, preco_sem_desconto
 
 
@@ -226,6 +356,94 @@ def _extract_detail_name(page, store_module) -> Optional[str]:
     return nome if not _is_junk_detail_name(nome) else _name_from_terabyte_url(page.url)
 
 
+def _split_selector_list(raw: Optional[str]) -> list[str]:
+    if not raw:
+        return []
+    return [part.strip() for part in str(raw).split(",") if part.strip()]
+
+
+def _page_has_selector(page, selector: str) -> bool:
+    try:
+        return page.query_selector(selector) is not None
+    except Exception:
+        return False
+
+
+def _pichau_detail_sold_out(page, selectors) -> bool:
+    """
+    Detecta esgotado na PDP da Pichau.
+
+    Markup típico: botão desabilitado com "ESGOTADO" + "PRODUTO INDISPONÍVEL"
+    e um rótulo vermelho "PRODUTO INDISPONÍVEL" acima do preço.
+    """
+    for sel in _split_selector_list(selectors.get("stock_check")):
+        if _page_has_selector(page, sel):
+            return True
+
+    # Fallbacks explícitos (Playwright :has-text / text=)
+    for sel in (
+        "button:has-text('ESGOTADO')",
+        "button:has-text('Esgotado')",
+        "button:has-text('PRODUTO INDISPONÍVEL')",
+        "button:has-text('Produto Indisponível')",
+        "text=/PRODUTO\\s+INDISPON[IÍ]VEL/i",
+        "text=/^\\s*ESGOTADO\\s*$/i",
+    ):
+        if _page_has_selector(page, sel):
+            return True
+
+    try:
+        # Zona do buy box (direita): evita falso positivo em rodapé/menu
+        snippet = ""
+        for box_sel in (
+            "main",
+            "[data-cy*='product']",
+            "[class*='Product']",
+            "body",
+        ):
+            el = page.query_selector(box_sel)
+            if el:
+                snippet = (el.inner_text() or "")[:4000]
+                if snippet:
+                    break
+        lowered = snippet.lower()
+        strong = (
+            "produto indisponível" in lowered
+            or "produto indisponivel" in lowered
+            or re.search(r"\besgotado\b", lowered) is not None
+        )
+        if strong:
+            return True
+    except Exception:
+        pass
+
+    return False
+
+
+def _detect_sold_out(page, store_module) -> bool:
+    selectors = store_module.PRODUCT_SELECTORS
+    store_name = getattr(store_module, "STORE_NAME", "").lower()
+
+    if store_name == "pichau":
+        return _pichau_detail_sold_out(page, selectors)
+
+    for sel in _split_selector_list(selectors.get("stock_check")):
+        if _page_has_selector(page, sel):
+            return True
+
+    try:
+        keywords = getattr(store_module, "STOCK_KEYWORDS", []) or []
+        if keywords:
+            body = (page.inner_text("body") or "").lower()[:5000]
+            for key in keywords:
+                if key and key.lower() in body:
+                    return True
+    except Exception:
+        pass
+
+    return False
+
+
 def extract_product_details(page, store_module):
     selectors = store_module.PRODUCT_SELECTORS
     store_name = getattr(store_module, "STORE_NAME", "").lower()
@@ -249,13 +467,10 @@ def extract_product_details(page, store_module):
     except Exception:
         pass
 
-    # Esgotado (só para pular o item; não vai no payload)
     try:
-        stock_sel = selectors.get("stock_check")
-        if stock_sel and page.query_selector(stock_sel):
-            esgotado = True
+        esgotado = _detect_sold_out(page, store_module)
     except Exception:
-        pass
+        esgotado = False
 
     try:
         if preco is None:

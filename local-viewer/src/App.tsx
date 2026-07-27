@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+﻿import { useCallback, useEffect, useState } from "react";
 import { Moon, Sun, RefreshCw } from "lucide-react";
 import { Sidebar, type PageId } from "./components/layout/Sidebar";
 import { StatsCards } from "./components/dashboard/StatsCards";
@@ -93,7 +93,7 @@ export default function App() {
 
   return (
     <div className={`flex min-h-screen w-full ${isDark ? "dark" : ""}`}>
-      <div className="flex w-full bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100">
+      <div className="flex w-full bg-gray-50 dark:bg-black text-gray-900 dark:text-gray-100">
         <Sidebar
           page={page}
           onNavigate={(p) => {
@@ -104,7 +104,7 @@ export default function App() {
           scraperRunning={scraperStatus?.running ?? false}
         />
 
-        <div className="flex-1 bg-gray-50 dark:bg-gray-950 p-6 overflow-auto min-w-0">
+        <div className="flex-1 bg-gray-50 dark:bg-black p-6 overflow-auto min-w-0">
           <div className="flex items-center justify-between mb-8">
             <div>
               <h1 className="text-3xl font-bold text-gray-900 dark:text-gray-100">
@@ -117,14 +117,14 @@ export default function App() {
                 onClick={loadData}
                 disabled={loading}
                 title="Recarregar produtos do Supabase"
-                className="flex h-10 w-10 items-center justify-center rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-100 transition-colors disabled:opacity-50"
+                className="flex h-10 w-10 items-center justify-center rounded-lg border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-neutral-900 hover:text-gray-900 dark:hover:text-gray-100 transition-colors disabled:opacity-50"
               >
                 <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
               </button>
               <button
                 onClick={() => setIsDark(!isDark)}
                 title="Alternar tema"
-                className="flex h-10 w-10 items-center justify-center rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-100 transition-colors"
+                className="flex h-10 w-10 items-center justify-center rounded-lg border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-neutral-900 hover:text-gray-900 dark:hover:text-gray-100 transition-colors"
               >
                 {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </button>
@@ -134,7 +134,7 @@ export default function App() {
           {page === "dashboard" && (
             <>
               {error && (
-                <div className="mb-6 rounded-lg border border-rose-300 dark:border-rose-900 bg-rose-50 dark:bg-rose-900/20 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
+                <div className="mb-6 rounded-lg border border-neutral-500 dark:border-neutral-600 bg-neutral-100 dark:bg-neutral-900 px-4 py-3 text-sm text-neutral-800 dark:text-neutral-200">
                   {error}
                 </div>
               )}

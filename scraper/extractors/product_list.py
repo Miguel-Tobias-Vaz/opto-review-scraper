@@ -272,13 +272,85 @@ def _extract_prices_from_text(text: str):
 
 def _terabyte_is_sold_out(container) -> bool:
     try:
-        sold = container.query_selector("div.tbt_esgotado")
-        if not sold:
-            return False
-        txt = (_safe_text(sold) or "").lower()
-        return "todos vendidos" in txt or "vendidos" in txt
+        sold = container.query_selector(
+            "div.tbt_esgotado, .tbt_esgotado, [class*='esgotado'], "
+            "button:has-text('Todos Vendidos'), span:has-text('Todos Vendidos')"
+        )
+        if sold:
+            txt = (_safe_text(sold) or "").lower()
+            if not txt:
+                return True
+            return (
+                "todos vendidos" in txt
+                or "vendidos" in txt
+                or "esgotado" in txt
+            )
     except Exception:
-        return False
+        pass
+    return False
+
+
+def _kabum_listing_sold_out(container, container_text: str) -> bool:
+    """Kabum: badge/texto de esgotado, ou card sem preço na vitrine."""
+    text = (container_text or "").lower()
+    if (
+        "esgotado" in text
+        or "indisponível" in text
+        or "indisponivel" in text
+        or "sem estoque" in text
+        or "avise-me" in text
+        or "avise me" in text
+    ):
+        return True
+    try:
+        for sel in (
+            "button:has-text('Esgotado')",
+            "button:has-text('ESGOTADO')",
+            "[class*='soldOut']",
+            "[class*='outOfStock']",
+            "[class*='unavailable']",
+            "[data-testid*='sold']",
+        ):
+            if container.query_selector(sel):
+                return True
+    except Exception:
+        pass
+    # Sem preço no card (nem seletor, nem R$ no texto) ≈ esgotado na Kabum
+    try:
+        has_price_el = bool(
+            container.query_selector(
+                "span.priceCard, .priceCard, [class*='priceCard']"
+            )
+        )
+    except Exception:
+        has_price_el = False
+    if not has_price_el and "r$" not in text and "r $" not in text:
+        return True
+    return False
+
+
+def _pichau_listing_sold_out(container, container_text: str) -> bool:
+    """Badge/botão de esgotado no card da vitrine Pichau."""
+    try:
+        for sel in (
+            "button:has-text('ESGOTADO')",
+            "button:has-text('Esgotado')",
+            "[class*='outOfStock']",
+            "[class*='soldOut']",
+            "[class*='indispon']",
+        ):
+            if container.query_selector(sel):
+                return True
+    except Exception:
+        pass
+
+    text = (container_text or "").lower()
+    return (
+        "esgotado" in text
+        or "produto indisponível" in text
+        or "produto indisponivel" in text
+        or "sem estoque" in text
+    )
 
 
 def _is_out_of_stock_by_text(text: str, store_module):
@@ -288,8 +360,10 @@ def _is_out_of_stock_by_text(text: str, store_module):
     t = text.lower()
     keywords = getattr(store_module, "STOCK_KEYWORDS", [])
 
-    for k in keywords:
-        if k in t:
+    # Frases longas primeiro (menos falso positivo)
+    ordered = sorted((keywords or []), key=lambda k: len(str(k)), reverse=True)
+    for k in ordered:
+        if k and str(k).lower() in t:
             return True
 
     return False
@@ -603,11 +677,24 @@ def _extract_prices_by_store(container, store_module):
             list_price_sels = selectors.get("list_price") or ""
             old_sel = selectors.get("list_old_price")
             for sel in [s.strip() for s in list_price_sels.split(",") if s.strip()]:
-                current_el = container.query_selector(sel)
-                if current_el:
-                    preco = clean_price(_safe_text(current_el))
+                # Pichau: não misturar nó de parcela no preço à vista
+                if store_name == "pichau" and "data-cy" in sel:
+                    continue
+                els = container.query_selector_all(sel) or []
+                for current_el in els:
+                    cls = (current_el.get_attribute("class") or "").lower()
+                    if store_name == "pichau" and (
+                        "parcelado" in cls or "installment" in cls
+                    ):
+                        continue
+                    txt = _safe_text(current_el) or ""
+                    if store_name == "pichau" and re.search(r"\d+\s*x\s*de", txt, re.I):
+                        continue
+                    preco = clean_price(txt)
                     if preco is not None:
                         break
+                if preco is not None:
+                    break
             if old_sel:
                 for sel in [s.strip() for s in old_sel.split(",") if s.strip()]:
                     old_el = container.query_selector(sel)
@@ -751,10 +838,6 @@ def extract_product_cards(page, store_module, max_items=None):
             if not container:
                 continue
 
-            if getattr(store_module, "STORE_NAME", "") == "terabyte":
-                if _terabyte_is_sold_out(container):
-                    continue
-
             # nome
             nome = None
             list_name_sel = selectors.get("list_name")
@@ -793,7 +876,16 @@ def extract_product_cards(page, store_module, max_items=None):
             if not nome or _is_junk_listing_name(nome):
                 continue
 
-            esgotado = _is_out_of_stock_by_text(container_text or "", store_module)
+            if store_name == "pichau":
+                esgotado = _pichau_listing_sold_out(container, container_text or "")
+            elif store_name == "terabyte":
+                esgotado = _terabyte_is_sold_out(container) or _is_out_of_stock_by_text(
+                    container_text or "", store_module
+                )
+            elif store_name == "kabum":
+                esgotado = _kabum_listing_sold_out(container, container_text or "")
+            else:
+                esgotado = _is_out_of_stock_by_text(container_text or "", store_module)
 
             # preço — Kabum: o texto do <a.productLink> traz os mesmos R$ do título; o container
             # costuma ser grande demais e os seletores span.oldPriceCard pegam lixo.

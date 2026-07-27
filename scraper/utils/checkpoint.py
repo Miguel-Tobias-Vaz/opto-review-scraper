@@ -2,6 +2,7 @@ import json
 import logging
 from datetime import datetime
 from pathlib import Path
+from typing import Iterable, Optional
 
 from scraper.config.settings import ENABLE_CHECKPOINT
 
@@ -31,7 +32,7 @@ def load_checkpoint(checkpoint_file: str):
         logging.info(
             f"Checkpoint carregado | loja={data.get('store_name')} | "
             f"categoria={data.get('category_name')} | pagina={data.get('page_no')} | "
-            f"scroll={data.get('scroll_pass')}"
+            f"scroll={data.get('scroll_pass')} | done_links={len(data.get('done_links') or [])}"
         )
 
         return data
@@ -49,11 +50,32 @@ def save_checkpoint(
     page_no=None,
     scroll_pass=None,
     collected_count=None,
+    done_links: Optional[Iterable[str]] = None,
 ):
     if not ENABLE_CHECKPOINT:
         return
 
     _ensure_dir(checkpoint_file)
+
+    # Preserva done_links anteriores da mesma página/categoria se não enviados
+    previous = {}
+    try:
+        path = Path(checkpoint_file)
+        if path.exists():
+            previous = json.loads(path.read_text(encoding="utf-8")) or {}
+    except Exception:
+        previous = {}
+
+    links: list[str] = []
+    if done_links is not None:
+        links = sorted({str(x) for x in done_links if x})
+    elif (
+        previous.get("store_name") == store_name
+        and previous.get("category_name") == category_name
+        and previous.get("page_no") == page_no
+        and previous.get("scroll_pass") == scroll_pass
+    ):
+        links = list(previous.get("done_links") or [])
 
     payload = {
         "updated_at": datetime.now().isoformat(timespec="seconds"),
@@ -63,6 +85,7 @@ def save_checkpoint(
         "page_no": page_no,
         "scroll_pass": scroll_pass,
         "collected_count": collected_count,
+        "done_links": links,
     }
 
     try:
@@ -71,7 +94,8 @@ def save_checkpoint(
 
         logging.info(
             f"Checkpoint salvo | loja={store_name} | categoria={category_name} | "
-            f"pagina={page_no} | scroll={scroll_pass} | coletados={collected_count}"
+            f"pagina={page_no} | scroll={scroll_pass} | coletados={collected_count} | "
+            f"done_links={len(links)}"
         )
 
     except Exception as e:

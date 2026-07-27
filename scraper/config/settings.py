@@ -77,19 +77,62 @@ except ValueError:
     PDP_MAX_ATTEMPTS = 3
 
 # ==============================
-# Delay humano
+# Delay humano (por loja)
 # ==============================
+# Kabum tolera ritmo mais curto; Pichau/Terabyte são mais sensíveis a bloqueio.
 
-MIN_DELAY = 3.5
-MAX_DELAY = 9.0
+_STORE_DELAYS_LOCAL = {
+    "kabum": (1.2, 3.0),
+    "pichau": (3.5, 8.0),
+    "terabyte": (3.0, 7.0),
+}
+_STORE_DELAYS_CI = {
+    "kabum": (0.8, 1.8),
+    "pichau": (1.5, 3.5),
+    "terabyte": (1.5, 3.5),
+}
 
-if os.environ.get("SCRAPER_CI", "").strip().lower() in ("1", "true", "yes"):
-    MIN_DELAY = 1.0
-    MAX_DELAY = 2.5
+_ci = os.environ.get("SCRAPER_CI", "").strip().lower() in ("1", "true", "yes")
+MIN_DELAY = 1.2 if _ci else 3.5  # fallback genérico
+MAX_DELAY = 2.5 if _ci else 9.0
+
+
+def delay_range_for_store(store_name: str | None) -> tuple[float, float]:
+    """Retorna (min, max) delay em segundos para a loja."""
+    key = (store_name or "").strip().lower()
+    table = _STORE_DELAYS_CI if _ci else _STORE_DELAYS_LOCAL
+    if key in table:
+        return table[key]
+    return (MIN_DELAY, MAX_DELAY)
+
+
+# slow_mo do Playwright por loja (ms entre ações). CI = 0.
+_STORE_SLOW_MO_LOCAL = {
+    "kabum": 40,
+    "pichau": 180,
+    "terabyte": 150,
+}
+
+
+def slow_mo_for_store(store_name: str | None) -> int:
+    if _ci:
+        return 0
+    key = (store_name or "").strip().lower()
+    return int(_STORE_SLOW_MO_LOCAL.get(key, SLOW_MO))
+
+
+# Lojas que não devem usar 2 workers (anti-bot)
+SINGLE_WORKER_STORES = frozenset({"pichau", "terabyte"})
+
+# Upsert em lote: menos round-trips ao Supabase
+try:
+    FLUSH_BATCH_SIZE = max(5, int(os.environ.get("SCRAPER_FLUSH_BATCH_SIZE", "40")))
+except ValueError:
+    FLUSH_BATCH_SIZE = 40
 
 BLOCK_COOLDOWN_MIN = 35
 BLOCK_COOLDOWN_MAX = 90
-if os.environ.get("SCRAPER_CI", "").strip().lower() in ("1", "true", "yes"):
+if _ci:
     BLOCK_COOLDOWN_MIN = 2
     BLOCK_COOLDOWN_MAX = 6
 

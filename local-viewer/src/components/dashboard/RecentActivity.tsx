@@ -17,7 +17,7 @@ export function RecentActivity({
     .slice(0, 8);
 
   return (
-    <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 shadow-sm">
+    <div className="rounded-xl border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-6 shadow-sm">
       <div className="flex items-center justify-between mb-6">
         <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
           Coletados recentemente
@@ -33,7 +33,7 @@ export function RecentActivity({
           <button
             key={row.id}
             onClick={() => onSelect(row)}
-            className="flex w-full items-center gap-4 p-3 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors text-left"
+            className="flex w-full items-center gap-4 p-3 rounded-lg hover:bg-gray-50 dark:hover:bg-neutral-900 transition-colors text-left"
           >
             {row.imagem_url ? (
               <img
@@ -46,7 +46,7 @@ export function RecentActivity({
                 }}
               />
             ) : (
-              <div className="h-10 w-10 rounded-lg bg-gray-100 dark:bg-gray-800" />
+              <div className="h-10 w-10 rounded-lg bg-gray-100 dark:bg-neutral-900" />
             )}
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
@@ -78,7 +78,7 @@ export function CategoryBars({ rows }: { rows: Produto[] }) {
   const entries = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
 
   return (
-    <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 shadow-sm">
+    <div className="rounded-xl border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-6 shadow-sm">
       <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-4">
         Por categoria
       </h3>
@@ -98,9 +98,9 @@ export function CategoryBars({ rows }: { rows: Produto[] }) {
                   {n} · {pct}%
                 </span>
               </div>
-              <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
+              <div className="w-full bg-gray-200 dark:bg-neutral-800 rounded-full h-2">
                 <div
-                  className="bg-accent-500 h-2 rounded-full transition-all"
+                  className="bg-neutral-900 dark:bg-white h-2 rounded-full transition-all"
                   style={{ width: `${Math.max(pct, 2)}%` }}
                 />
               </div>

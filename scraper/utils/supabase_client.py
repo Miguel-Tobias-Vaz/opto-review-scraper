@@ -139,14 +139,10 @@ def fetch_listing_index(loja: str) -> Dict[str, str]:
         resp = requests.get(url, headers=_headers(), timeout=60)
         if _is_missing_column(resp, "listing_hash") and "listing_hash" in select:
             _listing_hash_supported = False
-            logger.warning(
-                "Coluna listing_hash ausente — rode supabase/migration_listing_hash.sql. "
-                "Usando fallback preco/disponivel."
+            raise RuntimeError(
+                "Coluna listing_hash ausente — rode supabase/migration_listing_hash.sql "
+                "antes do modo incremental."
             )
-            select = "link,preco,preco_sem_desconto,disponivel,nome_limpo,nome_original"
-            offset = 0
-            index.clear()
-            continue
         if resp.status_code not in (200, 206):
             raise RuntimeError(f"Supabase GET {resp.status_code}: {resp.text[:400]}")
 
@@ -213,54 +209,25 @@ def upsert_products(products: list[dict]) -> int:
             timeout=120,
         )
 
-        # Fallback se colunas novas ainda não existem no projeto
-        retried = False
         if _is_missing_column(resp, "listing_hash") and include_hash:
             _listing_hash_supported = False
-            include_hash = False
-            rows = [
-                product_row(p, include_grupo=include_grupo, include_hash=False)
-                for p in chunk
-                if p.get("link") and p.get("loja")
-            ]
-            resp = requests.post(
-                url,
-                headers=_headers(prefer="resolution=merge-duplicates,return=minimal"),
-                json=rows,
-                timeout=120,
-            )
-            retried = True
-            logger.warning(
-                "Upsert sem listing_hash (coluna ausente). Rode migration_listing_hash.sql."
+            raise RuntimeError(
+                "Coluna listing_hash ausente — rode supabase/migration_listing_hash.sql."
             )
 
         if _is_missing_column(resp, "grupo_produto") and include_grupo:
             _grupo_produto_supported = False
-            include_grupo = False
-            rows = [
-                product_row(p, include_grupo=False, include_hash=include_hash)
-                for p in chunk
-                if p.get("link") and p.get("loja")
-            ]
-            resp = requests.post(
-                url,
-                headers=_headers(prefer="resolution=merge-duplicates,return=minimal"),
-                json=rows,
-                timeout=120,
-            )
-            retried = True
-            logger.warning(
-                "Upsert sem grupo_produto (coluna ausente). Rode migration_grupo_lojas.sql."
+            raise RuntimeError(
+                "Coluna grupo_produto ausente — rode supabase/migration_grupo_lojas.sql."
             )
 
         if resp.status_code not in (200, 201, 204):
             raise RuntimeError(f"Supabase upsert {resp.status_code}: {resp.text[:500]}")
 
-        if not retried:
-            if _grupo_produto_supported is None:
-                _grupo_produto_supported = include_grupo
-            if _listing_hash_supported is None:
-                _listing_hash_supported = include_hash
+        if _grupo_produto_supported is None:
+            _grupo_produto_supported = include_grupo
+        if _listing_hash_supported is None:
+            _listing_hash_supported = include_hash
 
         imported += len(rows)
 
@@ -268,11 +235,124 @@ def upsert_products(products: list[dict]) -> int:
     return imported
 
 
-def mark_missing_unavailable(loja: str, seen_links: set[str]) -> int:
+def _in_clause(links: list[str]) -> str:
+    # PostgREST: in.("a","b") — aspas duplas e escape interno
+    parts = []
+    for link in links:
+        escaped = link.replace("\\", "\\\\").replace('"', '\\"')
+        parts.append(f'"{escaped}"')
+    return "in.(" + ",".join(parts) + ")"
+
+
+def patch_listing_fields(products: list[dict]) -> int:
+    """
+    Atualiza só campos da vitrine (preço/nome/imagem/hash) sem tocar em specs.
+    Usado no incremental quando o produto já existe e só mudou listagem.
+    """
+    if not products:
+        return 0
+    if not is_configured():
+        logger.warning("Supabase não configurado — patch de listagem ignorado.")
+        return 0
+
+    updated = 0
+    for item in products:
+        loja = item.get("loja")
+        link = item.get("link")
+        if not loja or not link:
+            continue
+        norm = _normalize_product_link(link)
+        payload = {
+            "coletado_em": item.get("coletado_em"),
+            "nome_original": item.get("nome_original"),
+            "nome_limpo": item.get("nome_limpo"),
+            "preco": item.get("preco"),
+            "preco_sem_desconto": item.get("preco_sem_desconto"),
+            "tem_desconto": item.get("tem_desconto", False),
+            "desconto_percentual": item.get("desconto_percentual"),
+            "imagem_url": item.get("imagem_url"),
+            "disponivel": item.get("disponivel", True),
+            "categoria": item.get("categoria"),
+            "categoria_display": item.get("categoria_display"),
+        }
+        if item.get("listing_hash"):
+            payload["listing_hash"] = item["listing_hash"]
+        # Remove Nones para não zerar colunas
+        payload = {k: v for k, v in payload.items() if v is not None}
+
+        url = (
+            f"{SUPABASE_URL}/rest/v1/{TABLE}"
+            f"?loja=eq.{quote(str(loja).lower(), safe='')}"
+            f"&link=eq.{quote(norm, safe='')}"
+        )
+        resp = requests.patch(
+            url,
+            headers=_headers(prefer="return=minimal"),
+            json=payload,
+            timeout=60,
+        )
+        if resp.status_code not in (200, 204):
+            raise RuntimeError(
+                f"Supabase PATCH listing {resp.status_code}: {resp.text[:400]}"
+            )
+        updated += 1
+
+    if updated:
+        logger.info("Patch listagem Supabase: %s produtos", updated)
+    return updated
+
+
+def mark_links_unavailable(loja: str, links: set[str] | list[str]) -> int:
+    """Marca disponivel=false para os links informados (já esgotados na vitrine/PDP)."""
+    if not is_configured():
+        return 0
+
+    store = str(loja).strip().lower()
+    targets = sorted({_normalize_product_link(link) for link in links if link})
+    if not targets:
+        return 0
+
+    updated = 0
+    patch_url = f"{SUPABASE_URL}/rest/v1/{TABLE}"
+    for i in range(0, len(targets), BATCH_SIZE):
+        chunk = targets[i : i + BATCH_SIZE]
+        url = (
+            f"{patch_url}?loja=eq.{quote(store, safe='')}"
+            f"&link={_in_clause(chunk)}"
+            f"&disponivel=eq.true"
+        )
+        resp = requests.patch(
+            url,
+            headers=_headers(prefer="return=minimal"),
+            json={"disponivel": False},
+            timeout=120,
+        )
+        if resp.status_code not in (200, 204):
+            raise RuntimeError(
+                f"Supabase PATCH indisponivel {resp.status_code}: {resp.text[:400]}"
+            )
+        updated += len(chunk)
+
+    if updated:
+        logger.info(
+            "Estoque %s: %s link(s) esgotado(s) marcados indisponíveis.",
+            store,
+            updated,
+        )
+    return updated
+
+
+def mark_missing_unavailable(
+    loja: str,
+    seen_links: set[str],
+    categories: set[str] | list[str] | None = None,
+) -> int:
     """
     Marca disponivel=false para produtos da loja que não apareceram nesta execução.
 
-    Só deve ser chamado após uma varredura completa da loja (sem --category/--limit).
+    Se `categories` for informado, só reconcilia itens dessas categorias
+    (permite workers / ondas CI com --category sem zerar o resto do catálogo).
+    Sem categories = varredura completa da loja.
     """
     if not is_configured():
         logger.warning("Supabase não configurado — reconciliação de estoque ignorada.")
@@ -287,7 +367,9 @@ def mark_missing_unavailable(loja: str, seen_links: set[str]) -> int:
         )
         return 0
 
-    # Busca links ainda marcados como disponíveis
+    cat_filter = {str(c).strip().lower() for c in (categories or []) if str(c).strip()}
+    select = "link,categoria" if cat_filter else "link"
+
     available: list[str] = []
     page_size = 1000
     offset = 0
@@ -296,7 +378,7 @@ def mark_missing_unavailable(loja: str, seen_links: set[str]) -> int:
             f"{SUPABASE_URL}/rest/v1/{TABLE}"
             f"?loja=eq.{quote(store, safe='')}"
             f"&disponivel=eq.true"
-            f"&select=link"
+            f"&select={select}"
             f"&order=link.asc"
             f"&limit={page_size}&offset={offset}"
         )
@@ -310,48 +392,102 @@ def mark_missing_unavailable(loja: str, seen_links: set[str]) -> int:
             break
         for row in rows:
             link = row.get("link")
-            if link:
-                available.append(_normalize_product_link(link))
+            if not link:
+                continue
+            if cat_filter:
+                cat = str(row.get("categoria") or "").strip().lower()
+                if cat not in cat_filter:
+                    continue
+            available.append(_normalize_product_link(link))
         if len(rows) < page_size:
             break
         offset += page_size
 
     missing = [link for link in available if link not in seen]
+    scope = f"categorias={sorted(cat_filter)}" if cat_filter else "loja inteira"
     if not missing:
-        logger.info("Reconciliação %s: nenhum item sumiu do catálogo.", store)
+        logger.info("Reconciliação %s (%s): nenhum item sumiu do catálogo.", store, scope)
         return 0
 
-    def _in_clause(links: list[str]) -> str:
-        # PostgREST: in.("a","b") — aspas duplas e escape interno
-        parts = []
-        for link in links:
-            escaped = link.replace("\\", "\\\\").replace('"', '\\"')
-            parts.append(f'"{escaped}"')
-        return "in.(" + ",".join(parts) + ")"
-
-    updated = 0
-    patch_url = f"{SUPABASE_URL}/rest/v1/{TABLE}"
-    for i in range(0, len(missing), BATCH_SIZE):
-        chunk = missing[i : i + BATCH_SIZE]
-        url = (
-            f"{patch_url}?loja=eq.{quote(store, safe='')}"
-            f"&link={_in_clause(chunk)}"
-        )
-        resp = requests.patch(
-            url,
-            headers=_headers(prefer="return=minimal"),
-            json={"disponivel": False},
-            timeout=120,
-        )
-        if resp.status_code not in (200, 204):
-            raise RuntimeError(
-                f"Supabase PATCH indisponivel {resp.status_code}: {resp.text[:400]}"
-            )
-        updated += len(chunk)
-
+    updated = mark_links_unavailable(store, missing)
     logger.info(
-        "Reconciliação %s: %s produto(s) marcados como indisponíveis.",
+        "Reconciliação %s (%s): %s produto(s) marcados como indisponíveis.",
         store,
+        scope,
         updated,
     )
     return updated
+
+
+def require_incremental_schema() -> None:
+    """
+    Fail-fast só para listing_hash (necessário no skip incremental).
+    grupo_produto é opcional: sem ele o upsert segue e o cruzamento de lojas fica off.
+    """
+    if not is_configured():
+        raise RuntimeError(
+            "Supabase não configurado (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY)."
+        )
+
+    global _listing_hash_supported, _grupo_produto_supported
+
+    hash_url = f"{SUPABASE_URL}/rest/v1/{TABLE}?select=listing_hash&limit=1"
+    hash_resp = requests.get(hash_url, headers=_headers(), timeout=30)
+    if hash_resp.status_code in (200, 206):
+        _listing_hash_supported = True
+    elif _is_missing_column(hash_resp, "listing_hash"):
+        raise RuntimeError(
+            "Schema incompleto para incremental: falta listing_hash "
+            "(rode supabase/migration_listing_hash.sql no SQL Editor)."
+        )
+    else:
+        raise RuntimeError(
+            f"Supabase schema check {hash_resp.status_code}: {hash_resp.text[:400]}"
+        )
+
+    grupo_url = f"{SUPABASE_URL}/rest/v1/{TABLE}?select=grupo_produto&limit=1"
+    grupo_resp = requests.get(grupo_url, headers=_headers(), timeout=30)
+    if grupo_resp.status_code in (200, 206):
+        _grupo_produto_supported = True
+    elif _is_missing_column(grupo_resp, "grupo_produto"):
+        _grupo_produto_supported = False
+        logger.warning(
+            "Coluna grupo_produto ausente — incremental segue sem cruzamento de lojas. "
+            "Opcional: rode supabase/migration_grupo_lojas.sql."
+        )
+    else:
+        logger.warning(
+            "Não foi possível checar grupo_produto (%s) — seguindo.",
+            grupo_resp.status_code,
+        )
+
+
+def count_products_by_store(*, timeout: float = 8.0) -> dict[str, int]:
+    """Contagem de produtos disponíveis por loja (service_role)."""
+    if not is_configured():
+        return {}
+    counts: dict[str, int] = {}
+    for store in ("kabum", "pichau", "terabyte"):
+        url = (
+            f"{SUPABASE_URL}/rest/v1/{TABLE}"
+            f"?loja=eq.{store}&disponivel=eq.true&select=id"
+        )
+        try:
+            resp = requests.get(
+                url,
+                headers={**_headers(), "Prefer": "count=exact", "Range": "0-0"},
+                timeout=timeout,
+            )
+        except requests.RequestException:
+            continue
+        if resp.status_code not in (200, 206):
+            continue
+        cr = resp.headers.get("Content-Range") or ""
+        total = 0
+        if "/" in cr:
+            try:
+                total = int(cr.split("/")[-1])
+            except ValueError:
+                total = 0
+        counts[store] = total
+    return counts

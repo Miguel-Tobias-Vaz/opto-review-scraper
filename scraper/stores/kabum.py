@@ -49,6 +49,8 @@ STOCK_KEYWORDS = [
     "indisponível",
     "indisponivel",
     "sem estoque",
+    "avise-me",
+    "avise me",
 ]
 
 

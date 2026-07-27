@@ -6,8 +6,8 @@ from playwright.sync_api import sync_playwright
 from scraper.config.settings import (
     HEADLESS,
     PAGE_TIMEOUT,
-    SLOW_MO,
     random_user_agent,
+    slow_mo_for_store,
 )
 
 _CI_FLAGS = ("1", "true", "yes")
@@ -48,12 +48,23 @@ def _apply_stealth(context) -> None:
         pass
 
 
+def _clear_profile_locks(profile_dir: Path) -> None:
+    for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+        path = profile_dir / name
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 class BrowserManager:
     def __init__(self, store_name: str, slow_mo: int | None = None):
         self.playwright = sync_playwright().start()
         self._browser = None
+        self.store_name = store_name
         ua = random_user_agent()
-        slow_mo = SLOW_MO if slow_mo is None else slow_mo
+        if slow_mo is None:
+            slow_mo = slow_mo_for_store(store_name)
 
         if _is_ci():
             # GitHub Actions: contexto normal + viewport fixo (persistent context falha no headless Linux)
@@ -89,15 +100,28 @@ class BrowserManager:
             if proxy_url:
                 persistent_kwargs["proxy"] = {"server": proxy_url}
 
-            self.context = self.playwright.chromium.launch_persistent_context(
-                user_data_dir=str(profile_dir),
-                headless=HEADLESS,
-                slow_mo=slow_mo,
-                args=[*_CHROMIUM_ARGS, "--start-maximized"],
-                viewport=None,
-                user_agent=ua,
+            launch_kwargs = {
+                "user_data_dir": str(profile_dir),
+                "headless": HEADLESS,
+                "slow_mo": slow_mo,
+                "args": [*_CHROMIUM_ARGS, "--start-maximized"],
+                "viewport": None,
+                "user_agent": ua,
                 **persistent_kwargs,
-            )
+            }
+            try:
+                self.context = self.playwright.chromium.launch_persistent_context(
+                    **launch_kwargs
+                )
+            except Exception as first_err:
+                # Perfil travado por Chromium órfão (API morta no meio do run).
+                _clear_profile_locks(profile_dir)
+                try:
+                    self.context = self.playwright.chromium.launch_persistent_context(
+                        **launch_kwargs
+                    )
+                except Exception:
+                    raise first_err from None
             _apply_stealth(self.context)
 
         self.context.set_default_timeout(PAGE_TIMEOUT)

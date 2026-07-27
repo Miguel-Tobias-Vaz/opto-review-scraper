@@ -5,11 +5,11 @@ import { STORE_LABELS, num } from "../../lib/format";
 import { countMultiStoreGroups } from "./MultiStoreMatches";
 
 const CARD_COLORS = [
-  { bg: "bg-accent-50 dark:bg-accent-900/20", fg: "text-accent-600 dark:text-accent-400" },
-  { bg: "bg-amber-50 dark:bg-amber-900/20", fg: "text-amber-600 dark:text-amber-400" },
-  { bg: "bg-emerald-50 dark:bg-emerald-900/20", fg: "text-emerald-600 dark:text-emerald-400" },
-  { bg: "bg-sky-50 dark:bg-sky-900/20", fg: "text-sky-600 dark:text-sky-400" },
-  { bg: "bg-rose-50 dark:bg-rose-900/20", fg: "text-rose-600 dark:text-rose-400" },
+  { bg: "bg-neutral-100 dark:bg-neutral-900", fg: "text-neutral-900 dark:text-white" },
+  { bg: "bg-neutral-100 dark:bg-neutral-900", fg: "text-neutral-700 dark:text-neutral-200" },
+  { bg: "bg-neutral-100 dark:bg-neutral-900", fg: "text-neutral-600 dark:text-neutral-300" },
+  { bg: "bg-neutral-100 dark:bg-neutral-900", fg: "text-neutral-800 dark:text-neutral-100" },
+  { bg: "bg-neutral-100 dark:bg-neutral-900", fg: "text-neutral-500 dark:text-neutral-400" },
 ];
 
 interface StatsCardsProps {
@@ -103,15 +103,15 @@ export function StatsCards({ rows, plan, onMultiStoreClick }: StatsCardsProps) {
             key={card.label}
             type={interactive ? "button" : undefined}
             onClick={card.onClick}
-            className={`p-6 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm hover:shadow-md transition-shadow text-left ${
-              interactive ? "cursor-pointer focus:outline-none focus:ring-2 focus:ring-accent-500" : ""
+            className={`p-6 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 shadow-sm hover:shadow-md transition-shadow text-left ${
+              interactive ? "cursor-pointer focus:outline-none focus:ring-2 focus:ring-white" : ""
             }`}
           >
             <div className="flex items-center justify-between mb-4">
               <div className={`p-2 rounded-lg ${color.bg}`}>
                 <Icon className={`h-5 w-5 ${color.fg}`} />
               </div>
-              <TrendingUp className="h-4 w-4 text-emerald-500" />
+              <TrendingUp className="h-4 w-4 text-neutral-400" />
             </div>
             <h3 className="font-medium text-gray-600 dark:text-gray-400 mb-1">
               {card.label}

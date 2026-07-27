@@ -1,4 +1,4 @@
-import { ClipboardList, AlertTriangle, Layers } from "lucide-react";
+﻿import { ClipboardList, AlertTriangle, Layers } from "lucide-react";
 import type { StoreInventory } from "../../lib/scraperApi";
 import { STORE_LABELS, duracao, fmtDate, labelCategoria, num } from "../../lib/format";
 
@@ -10,12 +10,13 @@ interface InventoryPlanProps {
 function totals(inventory: Record<string, StoreInventory>) {
   const stores = Object.values(inventory);
   const itens = stores.reduce((acc, s) => acc + (s.total_itens || 0), 0);
+  const esgotados = stores.reduce((acc, s) => acc + (s.total_esgotados || 0), 0);
   const categorias = stores.reduce(
     (acc, s) => acc + Object.keys(s.categorias || {}).length,
     0
   );
   const paginas = stores.reduce((acc, s) => acc + (s.total_paginas || 0), 0);
-  return { itens, categorias, paginas, lojas: stores.length };
+  return { itens, esgotados, categorias, paginas, lojas: stores.length };
 }
 
 export function InventoryPlan({ inventory, compact = false }: InventoryPlanProps) {
@@ -23,13 +24,13 @@ export function InventoryPlan({ inventory, compact = false }: InventoryPlanProps
 
   if (stores.length === 0) {
     return (
-      <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 shadow-sm">
+      <div className="rounded-xl border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-6 shadow-sm">
         <h3 className="flex items-center gap-2 text-lg font-semibold text-gray-900 dark:text-gray-100">
           <ClipboardList className="h-4 w-4" /> Plano de coleta
         </h3>
         <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
           Nenhum inventário ainda. Rode o modo{" "}
-          <span className="font-semibold text-accent-600 dark:text-accent-400">
+          <span className="font-semibold text-neutral-900 dark:text-white">
             Inventário
           </span>{" "}
           para descobrir quantos produtos cada loja tem — leva cerca de 1 minuto
@@ -42,18 +43,26 @@ export function InventoryPlan({ inventory, compact = false }: InventoryPlanProps
   const t = totals(inventory);
 
   return (
-    <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 shadow-sm">
+    <div className="rounded-xl border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-6 shadow-sm">
       <div className="flex items-start justify-between gap-4">
         <h3 className="flex items-center gap-2 text-lg font-semibold text-gray-900 dark:text-gray-100">
           <ClipboardList className="h-4 w-4" /> Plano de coleta
         </h3>
         <p className="text-right text-sm text-gray-600 dark:text-gray-400">
-          <span className="text-2xl font-bold text-accent-600 dark:text-accent-400">
+          <span className="text-2xl font-bold text-neutral-900 dark:text-white">
             {num(t.itens)}
           </span>{" "}
-          produtos
+          disponíveis
           <br />
           {t.categorias} categorias em {t.lojas} loja(s)
+          {t.esgotados > 0 && (
+            <>
+              <br />
+              <span className="text-xs text-neutral-500">
+                {num(t.esgotados)} esgotados ignorados
+              </span>
+            </>
+          )}
         </p>
       </div>
 
@@ -71,18 +80,23 @@ export function InventoryPlan({ inventory, compact = false }: InventoryPlanProps
                 <span className="flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-gray-100">
                   {STORE_LABELS[store] || store}
                   {inv.modo === "scanner" && (
-                    <span className="rounded bg-accent-50 dark:bg-accent-900/40 px-1.5 py-0.5 text-xs font-medium text-accent-700 dark:text-accent-300">
+                    <span className="rounded bg-neutral-100 dark:bg-neutral-900 px-1.5 py-0.5 text-xs font-medium text-neutral-900 dark:text-white">
                       scanner
                     </span>
                   )}
                   {!inv.concluido && (
-                    <span className="rounded bg-amber-50 dark:bg-amber-900/30 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300">
+                    <span className="rounded bg-neutral-100 dark:bg-neutral-900 px-1.5 py-0.5 text-xs font-medium text-neutral-800 dark:text-neutral-200">
                       parcial
                     </span>
                   )}
                 </span>
                 <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                  {num(inv.total_itens)} itens
+                  {num(inv.total_itens)} disponíveis
+                  {inv.total_esgotados > 0 && (
+                    <span className="ml-1 text-xs font-normal text-neutral-500">
+                      · {num(inv.total_esgotados)} esgotados
+                    </span>
+                  )}
                 </span>
               </div>
 
@@ -94,12 +108,18 @@ export function InventoryPlan({ inventory, compact = false }: InventoryPlanProps
                         {labelCategoria(cat)}
                         {info.erro && (
                           <span title={info.erro}>
-                            <AlertTriangle className="h-3 w-3 text-amber-500" />
+                            <AlertTriangle className="h-3 w-3 text-neutral-400" />
                           </span>
                         )}
                       </span>
                       <span className="tabular-nums">
                         {num(info.itens)}
+                        {(info.esgotados || 0) > 0 && (
+                          <span className="text-neutral-500">
+                            {" "}
+                            · {num(info.esgotados)} esg
+                          </span>
+                        )}
                         {info.paginas > 1 && (
                           <span className="text-gray-400 dark:text-gray-500">
                             {" "}
@@ -108,9 +128,9 @@ export function InventoryPlan({ inventory, compact = false }: InventoryPlanProps
                         )}
                       </span>
                     </div>
-                    <div className="mt-0.5 h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-gray-800">
+                    <div className="mt-0.5 h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-neutral-900">
                       <div
-                        className="h-1.5 rounded-full bg-accent-500"
+                        className="h-1.5 rounded-full bg-white"
                         style={{ width: `${((info.itens || 0) / maior) * 100}%` }}
                       />
                     </div>
@@ -143,7 +163,7 @@ export function ScannerCoverage({
   if (stores.length === 0) return null;
 
   return (
-    <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 shadow-sm">
+    <div className="rounded-xl border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-6 shadow-sm">
       <h3 className="flex items-center gap-2 text-lg font-semibold text-gray-900 dark:text-gray-100">
         <Layers className="h-4 w-4" /> Cobertura de dados por loja
       </h3>
@@ -182,7 +202,7 @@ export function ScannerCoverage({
                       return (
                         <tr
                           key={cat}
-                          className="border-t border-gray-100 dark:border-gray-800"
+                          className="border-t border-gray-100 dark:border-neutral-800"
                         >
                           <td className="py-1.5 pr-4">{labelCategoria(cat)}</td>
                           <td className="py-1.5 pr-4 tabular-nums">
