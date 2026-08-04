@@ -109,13 +109,20 @@ export const CATEGORY_LABELS: Record<string, string> = {
   mouse: "Mouse",
   teclado: "Teclado",
   fone_de_ouvido: "Headset",
+  microfone: "Microfone",
+  controle: "Controle",
   monitores: "Monitor",
   processadores: "Processador",
   placa_mae: "Placa Mãe",
   memorias: "Memória RAM",
   placa_de_video: "Placa de Vídeo",
   ssd: "Armazenamento",
+  ssd_m2: "Armazenamento",
+  armazenamento: "Armazenamento",
   fonte: "Fonte",
+  cooler: "Cooler",
+  fans: "Fans",
+  gabinete: "Gabinete",
 };
 
 export function labelCategoria(key?: string | null): string {

@@ -4,7 +4,8 @@ export type ModeOption =
   | "complete"
   | "simple"
   | "inventory"
-  | "scanner";
+  | "scanner"
+  | "analyst";
 
 export interface ScraperJob {
   id: string;
@@ -112,7 +113,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
       const parsed = JSON.parse(body) as { message?: string };
       if (parsed.message) message = parsed.message;
     } catch {
-      /* corpo não-JSON: usa o texto cru */
+      /* corpo n�o-JSON: usa o texto cru */
     }
     throw new Error(message);
   }
@@ -121,6 +122,118 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 export function getStatus(): Promise<ScraperStatus> {
   return req<ScraperStatus>("/status");
+}
+
+export interface ScraperRun {
+  run_id: string;
+  job_id: string;
+  store: string;
+  mode: string | null;
+  categories: string[] | null;
+  resume: boolean;
+  started_at: string | null;
+  finished_at: string | null;
+  duration_sec: number | null;
+  exit_code: number | null;
+  status: string;
+  message: string;
+  collected: number | null;
+  ignored: number | null;
+  sold_out: number | null;
+  pdp_failures: number | null;
+  by_category: Record<string, number>;
+  log_file: string;
+}
+
+export interface ScraperRunsResponse {
+  ok: boolean;
+  total: number;
+  by_store: Record<string, number>;
+  by_status: Record<string, number>;
+  runs: ScraperRun[];
+}
+
+export function getRuns(): Promise<ScraperRunsResponse> {
+  return req<ScraperRunsResponse>("/runs");
+}
+
+export interface AnalystResumo {
+  new: number;
+  changed: number;
+  unchanged: number;
+  missing: number;
+  broken_categories: Array<{ categoria?: string; url?: string; erro?: string }>;
+  categorias_ok?: number;
+  cards_vistos?: number;
+}
+
+export interface AnalystReport {
+  loja: string;
+  modo: string;
+  rodado_em: string;
+  concluido: boolean;
+  duracao_seg?: number;
+  resumo: AnalystResumo;
+  categorias?: Record<string, unknown>;
+  itens_amostra?: Array<{
+    link: string;
+    categoria?: string | null;
+    status: string;
+    nome?: string | null;
+    preco?: number | null;
+  }>;
+  itens_total?: number;
+  missing_hoje?: number;
+  missing_amostra?: Array<{
+    link: string;
+    categoria?: string | null;
+    nome?: string | null;
+  }>;
+}
+
+export interface AnalystReportsResponse {
+  ok: boolean;
+  reports: Record<string, AnalystReport>;
+}
+
+export function getAnalystReports(): Promise<AnalystReportsResponse> {
+  return req<AnalystReportsResponse>("/analyst");
+}
+
+export interface QuarantineStore {
+  loja: string;
+  total: number;
+  atualizado_em?: string;
+  amostra: Array<{
+    link: string;
+    categoria?: string | null;
+    motivo?: string | null;
+    marcado_em?: string | null;
+  }>;
+}
+
+export interface QuarantineResponse {
+  ok: boolean;
+  quarantine: Record<string, QuarantineStore>;
+}
+
+export function getQuarantine(): Promise<QuarantineResponse> {
+  return req<QuarantineResponse>("/quarantine");
+}
+
+export async function getRunLog(runId: string): Promise<{
+  ok: boolean;
+  run_id: string;
+  meta: ScraperRun | null;
+  truncated: boolean;
+  log: string;
+}> {
+  const res = await fetch(`${BASE}/runs/${encodeURIComponent(runId)}/log`);
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(body || `HTTP ${res.status}`);
+  }
+  return res.json();
 }
 
 export function startScraper(opts: {

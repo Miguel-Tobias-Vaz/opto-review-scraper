@@ -1,0 +1,74 @@
+# Semanal — cicatriza specs incompletas (quarentena) na Kabum via PDP.
+# Fonte da verdade: public.scraper_quarantine no Supabase (+ JSON local).
+
+name: Kabum heal specs
+
+on:
+  schedule:
+    # Domingo 10:00 BRT (13:00 UTC)
+    - cron: "0 13 * * 0"
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: Máx. produtos da quarentena (0 = todos)
+        type: string
+        default: "50"
+
+concurrency:
+  group: kabum-heal
+  cancel-in-progress: false
+
+jobs:
+  heal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      SCRAPER_CI: "1"
+      SCRAPER_HEADLESS: "1"
+      SCRAPER_PAGE_TIMEOUT_MS: "90000"
+      SCRAPER_PDP_MAX_ATTEMPTS: "2"
+      SCRAPER_PROXY_URL: ${{ secrets.SCRAPER_PROXY_URL }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SUPABASE_SCHEMA: ${{ secrets.SUPABASE_SCHEMA }}
+      API_URL: ${{ secrets.SCRAPER_API_URL }}
+      SCRAPER_API_KEY: ${{ secrets.SCRAPER_API_KEY }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Instalar
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          playwright install chromium --with-deps
+
+      - name: Sync quarentena do Supabase
+        run: |
+          python - <<'PY'
+          from scraper.utils.incomplete_queue import sync_from_remote, load_incomplete_links
+          n = sync_from_remote("kabum")
+          print(f"Quarentena sync: {n} itens (local+remoto)")
+          print(f"Links: {len(load_incomplete_links('kabum'))}")
+          PY
+
+      - name: Heal incompletos
+        run: |
+          LIMIT="${{ github.event.inputs.limit || '50' }}"
+          if [ -z "$LIMIT" ]; then LIMIT="50"; fi
+          python -m scraper --store kabum --mode incremental --only-incomplete --limit "$LIMIT" --fresh
+
+      - name: Artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: heal-kabum-${{ github.run_number }}
+          path: |
+            scraper/data/incomplete_specs_kabum.json
+            scraper/data/run_metrics_kabum.json
+            scraper/logs/scraper_kabum.log
+          if-no-files-found: warn
+          retention-days: 14

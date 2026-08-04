@@ -44,6 +44,11 @@ const MODES: { value: ModeOption; label: string; hint: string }[] = [
     label: "Scanner",
     hint: "Percorre a listagem inteira e mede quantos dados cada loja entrega por item, com amostra de páginas de produto.",
   },
+  {
+    value: "analyst",
+    label: "Analista",
+    hint: "Compara a vitrine com o banco (listing_hash). Não abre PDP nem grava produtos — só reporta novos, alterados e sumidos.",
+  },
 ];
 
 interface ScraperPanelProps {
@@ -274,7 +279,7 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
   }
 
   return (
-    <div className="space-y-6 max-w-4xl">
+    <div className="space-y-6">
       {apiOffline && (
         <div className="rounded-lg border border-neutral-400 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-900 px-4 py-3 text-sm text-neutral-800 dark:text-neutral-200">
           API local não encontrada. Rode <code className="font-mono">local-viewer\iniciar.ps1</code>{" "}
@@ -320,6 +325,7 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
         </div>
       )}
 
+      <div className="grid gap-6 xl:grid-cols-2 xl:items-start">
       <div className="rounded-xl border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-6 shadow-sm">
         <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-4">
           Execução
@@ -545,6 +551,7 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
             ? "Percentual ponderado pelo inventário: categorias grandes pesam mais."
             : "Sem inventário, cada categoria pesa igual. Rode o modo Inventário para o percentual real."}
         </p>
+      </div>
       </div>
 
       <InventoryPlan inventory={inventory} />

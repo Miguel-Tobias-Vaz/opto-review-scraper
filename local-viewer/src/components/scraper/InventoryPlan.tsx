@@ -1,4 +1,4 @@
-﻿import { ClipboardList, AlertTriangle, Layers } from "lucide-react";
+import { ClipboardList, AlertTriangle, Layers } from "lucide-react";
 import type { StoreInventory } from "../../lib/scraperApi";
 import { STORE_LABELS, duracao, fmtDate, labelCategoria, num } from "../../lib/format";
 
@@ -66,7 +66,11 @@ export function InventoryPlan({ inventory, compact = false }: InventoryPlanProps
         </p>
       </div>
 
-      <div className={`mt-5 grid gap-5 ${compact ? "" : "md:grid-cols-2"}`}>
+      <div
+        className={`mt-5 grid gap-5 ${
+          compact ? "" : "md:grid-cols-2 xl:grid-cols-3"
+        }`}
+      >
         {stores.map((store) => {
           const inv = inventory[store];
           const cats = Object.entries(inv.categorias || {}).sort(

@@ -47,6 +47,47 @@ def normalize_name(name):
     return name
 
 
+# Títulos de página de erro/anti-bot que às vezes vazam como "nome" do produto.
+_ERROR_PAGE_NAME_MARKERS = (
+    "503 service temporarily unavailable",
+    "502 bad gateway",
+    "504 gateway timeout",
+    "500 internal server error",
+    "404 not found",
+    "403 forbidden",
+    "401 unauthorized",
+    "access denied",
+    "just a moment",
+    "attention required",
+    "cf-error",
+    "error 1020",
+    "service unavailable",
+    "temporarily unavailable",
+    "site em manutenção",
+    "site em manutencao",
+)
+
+
+def is_error_page_name(name) -> bool:
+    """True se o texto parece título de erro HTTP / Cloudflare, não de produto."""
+    if not name:
+        return False
+    n = re.sub(r"\s+", " ", str(name).strip().lower())
+    if any(m in n for m in _ERROR_PAGE_NAME_MARKERS):
+        return True
+    # "503", "HTTP 503", etc. como título inteiro ou prefixo dominante
+    if re.match(r"^(error\s*)?\d{3}\b", n) and (
+        "unavailable" in n
+        or "gateway" in n
+        or "forbidden" in n
+        or "not found" in n
+        or "error" in n
+        or len(n) < 48
+    ):
+        return True
+    return False
+
+
 def detect_brand(name):
     if not name:
         return None

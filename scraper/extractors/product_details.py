@@ -4,7 +4,7 @@ from typing import Optional
 from urllib.parse import unquote, urljoin
 
 from scraper.extractors.specs_parser import extract_specs
-from scraper.utils.helpers import clean_price, normalize_name
+from scraper.utils.helpers import clean_price, normalize_name, is_error_page_name
 
 
 def _safe_text(el):
@@ -16,31 +16,71 @@ def _safe_text(el):
         return None
 
 
+def _strip_parcelamento_prices(text: str) -> str:
+    """Remove trechos 'Nx de R$ …' / 'em até Nx de R$ …' do texto."""
+    if not text:
+        return ""
+    t = str(text).replace("\xa0", " ")
+    t = re.sub(
+        r"em\s+at[eé]\s*\d+\s*x\s*de\s*R\$\s*[\d\.]+,\d{2}",
+        " ",
+        t,
+        flags=re.IGNORECASE,
+    )
+    t = re.sub(
+        r"ou\s+\d+\s*x\s*de\s*R\$\s*[\d\.]+,\d{2}",
+        " ",
+        t,
+        flags=re.IGNORECASE,
+    )
+    t = re.sub(
+        r"\d+\s*x\s*de\s*R\$\s*[\d\.]+,\d{2}",
+        " ",
+        t,
+        flags=re.IGNORECASE,
+    )
+    return t
+
+
+def _looks_like_installment_pair(preco, preco_sem) -> bool:
+    """True se preco parece parcela de preco_sem (ex.: 79,41 × 12 ≈ 952,93)."""
+    try:
+        p = float(preco)
+        s = float(preco_sem)
+    except (TypeError, ValueError):
+        return False
+    if p <= 0 or s <= 0 or p >= s:
+        return False
+    for n in range(2, 13):
+        if abs(p * n - s) <= max(1.0, 0.02 * s):
+            return True
+    return False
+
+
 def _extract_prices_from_html_text(text: str):
     """
-    Fallback final. Tenta achar preços no texto, mas remove parcela quando detecta.
+    Fallback final. Remove parcelas antes do min/max — senão '12x de R$ 79,41'
+    vira o preço principal.
     """
     if not text:
         return (None, None)
 
+    cleaned = _strip_parcelamento_prices(text)
     price_re = re.compile(r"R\$\s*[\d\.]+,\d{2}")
-    found = price_re.findall(text)
+    found = price_re.findall(cleaned)
     vals = [clean_price(x) for x in found]
     vals = [v for v in vals if v is not None]
 
     if not vals:
         return (None, None)
 
-    lowered = text.lower()
-
-    # se houver parcelamento, remove o último valor (parcela)
-    if ("x de" in lowered or "em até" in lowered or "em ate" in lowered) and len(vals) >= 3:
-        vals = vals[:-1]
-
     if len(vals) == 1:
         return (vals[0], None)
 
-    return (min(vals), max(vals))
+    lo, hi = min(vals), max(vals)
+    if _looks_like_installment_pair(lo, hi):
+        return (hi, None)
+    return (lo, hi)
 
 
 def _parse_pichau_price_box(text: str):
@@ -72,6 +112,12 @@ def _parse_pichau_price_box(text: str):
         cleaned_lines.append(line)
     cleaned = " ".join(cleaned_lines)
     cleaned = re.sub(r"\d+\s*x\s*de\s*r\$\s*[\d\.]+,\d{2}", " ", cleaned)
+    cleaned = re.sub(
+        r"em\s+at[eé]\s*\d+\s*x\s*de\s*r\$\s*[\d\.]+,\d{2}",
+        " ",
+        cleaned,
+        flags=re.I,
+    )
 
     vista = None
     m_vista = re.search(
@@ -88,6 +134,24 @@ def _parse_pichau_price_box(text: str):
     if m_vista:
         vista = clean_price(m_vista.group(1))
 
+    # Só total do cartão + "% de desconto" no PIX (comum na vitrine)
+    if vista is None and total is not None:
+        m_pct = re.search(
+            r"(?:pix|a\s*vista|à\s*vista)[^\d%]{0,40}(\d{1,2})\s*%",
+            lowered,
+            re.I,
+        )
+        if not m_pct:
+            m_pct = re.search(
+                r"(\d{1,2})\s*%\s*(?:de\s+)?desconto",
+                lowered,
+                re.I,
+            )
+        if m_pct:
+            pct = int(m_pct.group(1))
+            if 1 <= pct <= 30:
+                vista = round(total * (1 - pct / 100.0), 2)
+
     if vista is None and total is None:
         found = re.findall(r"r\$\s*([\d\.]+,\d{2})", cleaned, re.I)
         vals = [clean_price(x) for x in found]
@@ -95,8 +159,14 @@ def _parse_pichau_price_box(text: str):
         if len(vals) == 1:
             return vals[0], None
         if len(vals) >= 2:
+            lo, hi = min(vals[0], vals[1]), max(vals[0], vals[1])
+            if _looks_like_installment_pair(lo, hi):
+                return hi, None
             # Dois preços principais: menor = PIX, maior = cheio
-            return min(vals[0], vals[1]), max(vals[0], vals[1])
+            return lo, hi
+
+    if vista is not None and total is not None and _looks_like_installment_pair(vista, total):
+        vista = None
 
     return vista, total
 
@@ -172,7 +242,7 @@ def _extract_pichau_detail_prices(page, selectors):
     preco = _first_clean_price_from_selectors(page, vista_sels)
     preco_sem_desconto = _first_clean_price_from_selectors(page, total_sels)
 
-    if preco is None or preco_sem_desconto is None:
+    def _price_box_text() -> str:
         try:
             box = page.inner_text("main") or ""
         except Exception:
@@ -182,27 +252,27 @@ def _extract_pichau_detail_prices(page, selectors):
                 box = page.inner_text("body") or ""
             except Exception:
                 box = ""
-        vista, total = _parse_pichau_price_box(box)
-        if preco is None:
-            preco = vista
-        if preco_sem_desconto is None:
-            preco_sem_desconto = total
+        return box
 
-    # Se ainda assim o "preço" parecer parcela do cheio, corrige via texto.
     if (
-        preco is not None
-        and preco_sem_desconto is not None
-        and preco_sem_desconto > 0
-        and preco < (preco_sem_desconto / 5.0)
+        preco is None
+        or preco_sem_desconto is None
+        or _looks_like_installment_pair(preco, preco_sem_desconto)
     ):
-        try:
-            box = page.inner_text("main") or page.inner_text("body") or ""
-        except Exception:
-            box = ""
-        vista, total = _parse_pichau_price_box(box)
-        if vista is not None:
+        vista, total = _parse_pichau_price_box(_price_box_text())
+        if vista is not None and (
+            preco is None or _looks_like_installment_pair(preco, preco_sem_desconto or total)
+        ):
             preco = vista
-        if total is not None:
+        elif preco is not None and _looks_like_installment_pair(preco, preco_sem_desconto):
+            preco = vista  # pode ficar None — melhor que parcela
+        if preco_sem_desconto is None and total is not None:
+            preco_sem_desconto = total
+        elif (
+            total is not None
+            and preco_sem_desconto is not None
+            and _looks_like_installment_pair(preco, preco_sem_desconto)
+        ):
             preco_sem_desconto = total
 
     if (
@@ -210,6 +280,11 @@ def _extract_pichau_detail_prices(page, selectors):
         and preco_sem_desconto is not None
         and preco_sem_desconto <= preco
     ):
+        preco_sem_desconto = None
+
+    if _looks_like_installment_pair(preco, preco_sem_desconto):
+        # Último recurso: não publicar parcela como à vista
+        preco = preco_sem_desconto
         preco_sem_desconto = None
 
     return preco, preco_sem_desconto
@@ -296,6 +371,8 @@ def _extract_generic_detail_prices(page, selectors):
 
 def _is_junk_detail_name(nome: Optional[str]) -> bool:
     if not nome or len(str(nome).strip()) < 6:
+        return True
+    if is_error_page_name(nome):
         return True
     n = str(nome).strip().lower()
     if "terabyteshop.com" in n and len(n) <= 32:

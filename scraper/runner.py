@@ -33,6 +33,7 @@ def build_child_cmd(
     category_filter: Optional[Set[str]],
     product_limit: Optional[int],
     resume: bool = False,
+    only_changed_from: Optional[str] = None,
 ) -> list[str]:
     cmd = [
         sys.executable,
@@ -51,6 +52,8 @@ def build_child_cmd(
         cmd.extend(["--category", ",".join(sorted(category_filter))])
     if product_limit is not None:
         cmd.extend(["--limit", str(product_limit)])
+    if only_changed_from:
+        cmd.extend(["--only-changed-from", only_changed_from])
     return cmd
 
 
@@ -102,6 +105,7 @@ def run_stores_sequential(
     resume: bool = False,
     category_filter: Optional[Set[str]] = None,
     product_limit: Optional[int] = None,
+    only_changed_from: Optional[str] = None,
 ) -> None:
     print("\n=== EXECUÇÃO SEQUENCIAL POR LOJA ===")
     print(f"Ordem: {', '.join(stores)}")
@@ -118,6 +122,7 @@ def run_stores_sequential(
             resume=resume,
             category_filter=category_filter,
             product_limit=product_limit,
+            only_changed_from=only_changed_from,
         )
         error = validate_store_json(store, mode)
         exit_codes[store] = 0 if error is None else 1
@@ -141,6 +146,7 @@ def run_stores_in_parallel(
     resume: bool = False,
     category_filter: Optional[Set[str]] = None,
     product_limit: Optional[int] = None,
+    only_changed_from: Optional[str] = None,
 ) -> None:
     print("\n=== EXECUÇÃO PARALELA POR LOJA ===")
     print(f"Será iniciado 1 processo por loja ({len(stores)}):")
@@ -151,7 +157,15 @@ def run_stores_in_parallel(
     processes = []
     for store in stores:
         process = subprocess.Popen(
-            build_child_cmd(store, mode, fresh, category_filter, product_limit, resume),
+            build_child_cmd(
+                store,
+                mode,
+                fresh,
+                category_filter,
+                product_limit,
+                resume,
+                only_changed_from=only_changed_from,
+            ),
             cwd=REPO_ROOT,
             env=env_with_repo_pythonpath(),
         )
@@ -185,6 +199,7 @@ def run_all_stores(
     resume: bool = False,
     category_filter: Optional[Set[str]] = None,
     product_limit: Optional[int] = None,
+    only_changed_from: Optional[str] = None,
 ) -> None:
     stores = ["kabum", "pichau", "terabyte"]
     if ci_mode():
@@ -196,6 +211,7 @@ def run_all_stores(
             resume=resume,
             category_filter=category_filter,
             product_limit=product_limit,
+            only_changed_from=only_changed_from,
         )
         return
     run_stores_in_parallel(
@@ -205,5 +221,6 @@ def run_all_stores(
         resume=resume,
         category_filter=category_filter,
         product_limit=product_limit,
+        only_changed_from=only_changed_from,
     )
 

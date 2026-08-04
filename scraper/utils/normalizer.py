@@ -1,8 +1,10 @@
 import re
 from typing import Optional
+from urllib.parse import unquote, urlparse
 
 from scraper.config.categories import CATEGORY_DISPLAY_NAMES
 from scraper.config.recommendation_specs import recommendation_keys_for_category
+from scraper.utils.helpers import is_error_page_name
 from scraper.utils.product_group import compute_grupo_produto
 from scraper.utils.spec_inference import (
     apply_title_precedence,
@@ -123,6 +125,8 @@ CATEGORY_TYPE_MAP = {
     "teclado": "periferico",
     "headset": "periferico",
     "fone_de_ouvido": "periferico",
+    "microfone": "periferico",
+    "controle": "periferico",
     "monitor": "periferico",
     "monitores": "periferico",
     "processador": "hardware",
@@ -132,8 +136,12 @@ CATEGORY_TYPE_MAP = {
     "memoria_ram": "hardware",
     "memorias": "hardware",
     "ssd": "hardware",
+    "ssd_m2": "hardware",
     "armazenamento": "hardware",
     "fonte": "hardware",
+    "cooler": "hardware",
+    "fans": "hardware",
+    "gabinete": "hardware",
 }
 
 SPEC_ALIASES = {
@@ -695,7 +703,7 @@ def _strip_parcelamento_do_texto(text: str) -> str:
     t = str(text)
     # Ordem: frases longas primeiro
     t = re.sub(
-        r"em\s+até\s*\d+\s*x\s*de\s*R\$\s*[\d\.]+,\d{2}",
+        r"em\s+at[eé]\s*\d+\s*x\s*de\s*R\$\s*[\d\.]+,\d{2}",
         "",
         t,
         flags=re.IGNORECASE,
@@ -1367,15 +1375,39 @@ def _empty_spec_value(v) -> bool:
     return False
 
 
+def _name_from_product_link(link: Optional[str]) -> Optional[str]:
+    """Fallback legível a partir do slug da URL (quando o título veio de erro HTTP)."""
+    if not link:
+        return None
+    lower = str(link).lower()
+    slug = None
+    m = re.search(r"/produto/\d+/([^/?#]+)", link, re.I)
+    if m:
+        slug = unquote(m.group(1))
+    elif "pichau.com.br" in lower:
+        path = urlparse(link).path.strip("/")
+        if path:
+            slug = path.split("/")[-1]
+    if not slug:
+        return None
+    nome = re.sub(r"[-_]+", " ", slug)
+    nome = re.sub(r"\s+", " ", nome).strip()
+    if len(nome) < 6 or is_error_page_name(nome):
+        return None
+    return nome.title() if nome.islower() or nome.isupper() else nome
+
+
 def _resolve_product_name_for_inference(item: dict) -> Optional[str]:
     """Nome para inferência de specs: aceita payload bruto ou já normalizado."""
     if not isinstance(item, dict):
         return None
-    stored = item.get("nome_limpo")
-    if isinstance(stored, str) and stored.strip():
-        return stored.strip()
-    raw = item.get("nome") or item.get("nome_original")
-    return clean_product_name(raw) if raw else None
+    for key in ("nome_limpo", "nome", "nome_original"):
+        stored = item.get(key)
+        if isinstance(stored, str) and stored.strip() and not is_error_page_name(stored):
+            cleaned = clean_product_name(stored) if key != "nome_limpo" else stored.strip()
+            if cleaned and not is_error_page_name(cleaned):
+                return cleaned
+    return _name_from_product_link(item.get("link"))
 
 
 def _promote_wireless_to_conectividade(specs: dict) -> dict:

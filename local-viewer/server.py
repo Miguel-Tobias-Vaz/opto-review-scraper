@@ -6,6 +6,10 @@ Rotas:
                              "fresh": false, "resume": true, "workersPerStore": 1}
   POST /api/scraper/stop    {"jobId": "pichau"}  (sem corpo = para tudo)
   GET  /api/scraper/status  (inclui checkpoints para Retomar)
+  GET  /api/scraper/runs    (histórico de execuções)
+  GET  /api/scraper/runs/<run_id>/log
+  GET  /api/scraper/analyst (último relatório do modo analista)
+  GET  /api/scraper/quarantine (fila de specs incompletas)
   GET  /api/inventory
 
 Também serve o build do front (local-viewer/dist) se existir.
@@ -18,6 +22,7 @@ import json
 import math
 import mimetypes
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -29,16 +34,19 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent
 DIST = HERE / "dist"
 LOG_DIR = HERE / "logs"
+RUNS_DIR = LOG_DIR / "runs"
+HISTORY_FILE = LOG_DIR / "run_history.json"
 DATA_DIR = REPO_ROOT / "scraper" / "data"
 CHECKPOINT_DIR = DATA_DIR / "checkpoints"
 PROFILES_DIR = REPO_ROOT / "scraper" / "profiles"
 
 PORT = int(os.environ.get("SCRAPER_API_PORT", "8088"))
 VALID_STORES = ("pichau", "terabyte", "kabum")
-VALID_MODES = ("incremental", "complete", "simple", "inventory", "scanner")
-SCAN_MODES = ("inventory", "scanner")
+VALID_MODES = ("incremental", "complete", "simple", "inventory", "scanner", "analyst")
+SCAN_MODES = ("inventory", "scanner", "analyst")
 # Pichau/Terabyte: 2 workers = mais bloqueio, não mais velocidade útil
 SINGLE_WORKER_STORES = frozenset({"pichau", "terabyte"})
+HISTORY_MAX = 500
 
 # Fallbacks quando ainda não há inventário para ponderar o progresso
 MAX_PAGES_ESTIMATE = 40
@@ -96,6 +104,75 @@ def _all_inventories() -> dict:
         if inv:
             result[store] = inv
     return result
+
+
+def _analyst_for(store: str) -> dict | None:
+    """Prefere analyst_<loja>_latest.json; senão o dated mais recente."""
+    latest = DATA_DIR / f"analyst_{store}_latest.json"
+    data = _read_json(latest)
+    if data and data.get("loja") == store:
+        return data
+    candidates = sorted(
+        DATA_DIR.glob(f"analyst_{store}_*.json"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for path in candidates:
+        if path.name.endswith("_latest.json"):
+            continue
+        data = _read_json(path)
+        if data and data.get("loja") == store:
+            return data
+    return None
+
+
+def _all_analyst_reports() -> dict:
+    result = {}
+    for store in VALID_STORES:
+        report = _analyst_for(store)
+        if report:
+            # Front não precisa da lista completa de itens (pode ser grande)
+            slim = {**report}
+            itens = slim.get("itens") or []
+            missing_itens = [i for i in itens if i.get("status") == "missing"]
+            slim["itens_amostra"] = [
+                i for i in itens if i.get("status") in ("new", "changed", "missing")
+            ][:50]
+            slim["itens_total"] = len(itens)
+            slim["missing_hoje"] = len(missing_itens)
+            slim["missing_amostra"] = missing_itens[:20]
+            slim.pop("itens", None)
+            result[store] = slim
+    return result
+
+
+def _quarantine_for(store: str) -> dict:
+    path = DATA_DIR / f"incomplete_specs_{store}.json"
+    data = _read_json(path) or {}
+    links = data.get("links") or {}
+    amostra = []
+    for link, meta in list(links.items())[:30]:
+        if isinstance(meta, dict):
+            amostra.append(
+                {
+                    "link": meta.get("link") or link,
+                    "categoria": meta.get("categoria"),
+                    "motivo": meta.get("motivo"),
+                    "marcado_em": meta.get("marcado_em"),
+                }
+            )
+        else:
+            amostra.append({"link": link})
+    return {
+        "loja": store,
+        "total": len(links),
+        "atualizado_em": data.get("atualizado_em"),
+        "amostra": amostra,
+    }
+
+
+def _all_quarantine() -> dict:
+    return {store: _quarantine_for(store) for store in VALID_STORES}
 
 
 # ----------------------------------------------------------------------------
@@ -263,6 +340,282 @@ def _logs_tail(path: Path, max_lines: int = 30) -> list[str]:
         return []
 
 
+def _parse_log_summary(path: Path) -> dict:
+    """Extrai Coletados/Ignorados/Esgotados do RESUMO no fim do log."""
+    out = {
+        "collected": None,
+        "ignored": None,
+        "sold_out": None,
+        "pdp_failures": None,
+        "by_category": {},
+    }
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    # Pega o último bloco de resumo
+    m = re.search(
+        r"Coletados:\s*(\d+)\s*\|\s*Ignorados:\s*(\d+)\s*\|\s*Esgotados:\s*(\d+)"
+        r"(?:\s*\|\s*Falhas PDP[^:]*:\s*(\d+))?",
+        text,
+    )
+    if m:
+        out["collected"] = int(m.group(1))
+        out["ignored"] = int(m.group(2))
+        out["sold_out"] = int(m.group(3))
+        if m.group(4) is not None:
+            out["pdp_failures"] = int(m.group(4))
+    m2 = re.search(r"Por categoria:\s*(.+)", text)
+    if m2:
+        cats = {}
+        for part in m2.group(1).split(","):
+            if "=" not in part:
+                continue
+            k, v = part.split("=", 1)
+            try:
+                cats[k.strip()] = int(v.strip())
+            except ValueError:
+                continue
+        out["by_category"] = cats
+    return out
+
+
+def _load_history() -> list[dict]:
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    if not HISTORY_FILE.is_file():
+        return []
+    try:
+        data = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+def _save_history(rows: list[dict]) -> None:
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    trimmed = rows[-HISTORY_MAX:]
+    HISTORY_FILE.write_text(
+        json.dumps(trimmed, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def _append_history(entry: dict) -> None:
+    with _lock:
+        rows = _load_history()
+        # Atualiza se já existe o mesmo run_id (started → finished)
+        rid = entry.get("run_id")
+        if rid:
+            for i, row in enumerate(rows):
+                if row.get("run_id") == rid:
+                    rows[i] = {**row, **entry}
+                    _save_history(rows)
+                    return
+        rows.append(entry)
+        _save_history(rows)
+
+
+def _record_job_finished(job: dict) -> None:
+    """Persiste execução concluída no histórico (não some ao reiniciar a API)."""
+    log_path = Path(job["log_file"])
+    summary = _parse_log_summary(log_path)
+    started = job.get("started_at")
+    finished = job.get("finished_at") or datetime.now()
+    duration = None
+    if started and finished:
+        try:
+            duration = max(0, int((finished - started).total_seconds()))
+        except Exception:
+            duration = None
+    status = "running"
+    if job.get("stopped_by_user"):
+        status = "stopped"
+    elif job.get("exit_code") == 0:
+        status = "ok"
+    elif job.get("exit_code") is not None:
+        status = "error"
+
+    # Arquiva cópia imutável do log desta execução
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    run_id = job.get("run_id") or f"{job['id']}_{int(started.timestamp()) if started else 0}"
+    archived = RUNS_DIR / f"{run_id}.log"
+    try:
+        if log_path.is_file():
+            if log_path.resolve() != archived.resolve():
+                archived.write_bytes(log_path.read_bytes())
+            mirror = job.get("log_mirror")
+            if mirror:
+                Path(mirror).write_bytes(log_path.read_bytes())
+    except OSError:
+        archived = log_path
+
+    progress = _job_progress(job)
+    _append_history(
+        {
+            "run_id": run_id,
+            "job_id": job["id"],
+            "store": job["store"],
+            "mode": job["mode"],
+            "categories": job.get("categories"),
+            "resume": bool(job.get("resume")),
+            "started_at": started.isoformat() if started else None,
+            "finished_at": finished.isoformat() if finished else None,
+            "duration_sec": duration,
+            "exit_code": job.get("exit_code"),
+            "status": status,
+            "message": _job_message(job, running=False),
+            "collected": summary.get("collected")
+            if summary.get("collected") is not None
+            else progress.get("collected"),
+            "ignored": summary.get("ignored"),
+            "sold_out": summary.get("sold_out"),
+            "pdp_failures": summary.get("pdp_failures"),
+            "by_category": summary.get("by_category") or {},
+            "log_file": str(archived.name if archived.parent == RUNS_DIR else archived),
+        }
+    )
+
+
+def _seed_history_from_legacy_logs() -> None:
+    """Se ainda não há histórico, importa scraper-run-*.log já existentes."""
+    if _load_history():
+        return
+    if not LOG_DIR.is_dir():
+        return
+    seeded = []
+    for path in sorted(LOG_DIR.glob("scraper-run-*.log"), key=lambda p: p.stat().st_mtime):
+        name = path.stem  # scraper-run-pichau
+        job_id = name.replace("scraper-run-", "", 1)
+        store = job_id.split("_")[0]
+        if store not in VALID_STORES:
+            continue
+        summary = _parse_log_summary(path)
+        mtime = datetime.fromtimestamp(path.stat().st_mtime)
+        # Tenta achar início no log
+        started = None
+        try:
+            head = path.read_text(encoding="utf-8", errors="replace")[:2000]
+            m = re.search(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", head)
+            if m:
+                started = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")
+        except Exception:
+            started = None
+        run_id = f"legacy_{path.stem}_{int(path.stat().st_mtime)}"
+        # Copia para runs/
+        RUNS_DIR.mkdir(parents=True, exist_ok=True)
+        archived = RUNS_DIR / f"{run_id}.log"
+        try:
+            if not archived.is_file():
+                archived.write_bytes(path.read_bytes())
+        except OSError:
+            pass
+        exit_guess = 0 if summary.get("collected") is not None else None
+        seeded.append(
+            {
+                "run_id": run_id,
+                "job_id": job_id,
+                "store": store,
+                "mode": None,
+                "categories": None,
+                "resume": False,
+                "started_at": (started or mtime).isoformat(),
+                "finished_at": mtime.isoformat(),
+                "duration_sec": (
+                    int((mtime - started).total_seconds())
+                    if started and mtime >= started
+                    else None
+                ),
+                "exit_code": exit_guess,
+                "status": "ok" if exit_guess == 0 else "unknown",
+                "message": "Importado do log local.",
+                "collected": summary.get("collected"),
+                "ignored": summary.get("ignored"),
+                "sold_out": summary.get("sold_out"),
+                "pdp_failures": summary.get("pdp_failures"),
+                "by_category": summary.get("by_category") or {},
+                "log_file": f"{run_id}.log",
+            }
+        )
+    if seeded:
+        _save_history(seeded)
+
+
+def _runs_list() -> dict:
+    """Histórico de execuções + totais para a página de Logs."""
+    _seed_history_from_legacy_logs()
+    # Fecha jobs terminados e grava no histórico se ainda não gravou
+    with _lock:
+        for job in _jobs:
+            running = _refresh_job(job)
+            if (
+                not running
+                and job.get("exit_code") is not None
+                and not job.get("history_saved")
+            ):
+                try:
+                    _record_job_finished(job)
+                    job["history_saved"] = True
+                except Exception as e:
+                    print(f"[runs] falha ao gravar histórico: {e}", flush=True)
+
+    rows = list(reversed(_load_history()))  # mais recente primeiro
+    by_store: dict[str, int] = {}
+    by_status: dict[str, int] = {}
+    for row in rows:
+        store = str(row.get("store") or "?")
+        status = str(row.get("status") or "?")
+        by_store[store] = by_store.get(store, 0) + 1
+        by_status[status] = by_status.get(status, 0) + 1
+
+    return {
+        "ok": True,
+        "total": len(rows),
+        "by_store": by_store,
+        "by_status": by_status,
+        "runs": rows,
+    }
+
+
+def _run_log(run_id: str) -> tuple[int, dict]:
+    rid = (run_id or "").strip()
+    if not rid or "/" in rid or "\\" in rid or ".." in rid:
+        return 400, {"ok": False, "message": "run_id inválido."}
+
+    rows = _load_history()
+    meta = next((r for r in rows if r.get("run_id") == rid), None)
+    path = RUNS_DIR / f"{rid}.log"
+    if not path.is_file() and meta and meta.get("log_file"):
+        candidate = Path(str(meta["log_file"]))
+        if not candidate.is_absolute():
+            candidate = RUNS_DIR / candidate.name
+        if candidate.is_file():
+            path = candidate
+        elif (LOG_DIR / candidate.name).is_file():
+            path = LOG_DIR / candidate.name
+
+    if not path.is_file():
+        return 404, {"ok": False, "message": "Log desta execução não encontrado."}
+
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        return 500, {"ok": False, "message": str(e)}
+
+    # Limita resposta gigante
+    max_chars = 400_000
+    truncated = len(text) > max_chars
+    if truncated:
+        text = text[-max_chars:]
+
+    return 200, {
+        "ok": True,
+        "run_id": rid,
+        "meta": meta,
+        "truncated": truncated,
+        "log": text,
+    }
+
+
 def _refresh_job(job: dict) -> bool:
     """Atualiza exit_code quando o processo termina. Retorna True se ainda roda."""
     proc = job["proc"]
@@ -276,6 +629,12 @@ def _refresh_job(job: dict) -> bool:
                 handle.close()
             except OSError:
                 pass
+        if not job.get("history_saved"):
+            try:
+                _record_job_finished(job)
+                job["history_saved"] = True
+            except Exception as e:
+                print(f"[runs] falha ao gravar histórico: {e}", flush=True)
     return running
 
 
@@ -605,8 +964,13 @@ def _spawn(
     resume: bool = False,
 ) -> dict:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
     job_id = f"{store}_{suffix}" if suffix else store
-    log_file = LOG_DIR / f"scraper-run-{job_id}.log"
+    started_at = datetime.now()
+    run_id = f"{started_at.strftime('%Y%m%d_%H%M%S')}_{job_id}"
+    log_file = RUNS_DIR / f"{run_id}.log"
+    # Espelho legível na pasta logs/ (última execução da loja)
+    mirror = LOG_DIR / f"scraper-run-{job_id}.log"
     log_handle = open(log_file, "w", encoding="utf-8", errors="replace")
 
     cmd = [
@@ -649,21 +1013,47 @@ def _spawn(
         env=env,
     )
 
-    return {
+    job = {
         "id": job_id,
+        "run_id": run_id,
         "store": store,
         "mode": mode,
         "suffix": suffix,
         "categories": categories,
         "resume": bool(resume) and not fresh,
         "proc": proc,
-        "started_at": datetime.now(),
+        "started_at": started_at,
         "finished_at": None,
         "exit_code": None,
         "stopped_by_user": False,
         "log_file": log_file,
+        "log_mirror": mirror,
         "log_handle": log_handle,
+        "history_saved": False,
     }
+    _append_history(
+        {
+            "run_id": run_id,
+            "job_id": job_id,
+            "store": store,
+            "mode": mode,
+            "categories": categories,
+            "resume": bool(resume) and not fresh,
+            "started_at": started_at.isoformat(),
+            "finished_at": None,
+            "duration_sec": None,
+            "exit_code": None,
+            "status": "running",
+            "message": "Rodando.",
+            "collected": None,
+            "ignored": None,
+            "sold_out": None,
+            "pdp_failures": None,
+            "by_category": {},
+            "log_file": f"{run_id}.log",
+        }
+    )
+    return job
 
 
 def _start(payload: dict) -> tuple[int, dict]:
@@ -792,8 +1182,13 @@ def _stop(payload: dict) -> tuple[int, dict]:
     }
 
 
+# ----------------------------------------------------------------------------
+# Wipe Supabase (service_role só no servidor)
+# ----------------------------------------------------------------------------
+
+
 def _wipe_supabase(payload: dict) -> tuple[int, dict]:
-    """Apaga todos os produtos usando a service_role só no servidor (nunca no browser)."""
+    """Apaga domínio de produtos no schema Opto (ou flat legado)."""
     if str(payload.get("confirm") or "") != "APAGAR":
         return 400, {"ok": False, "message": "Confirmação inválida. Envie confirm=APAGAR."}
 
@@ -804,7 +1199,74 @@ def _wipe_supabase(payload: dict) -> tuple[int, dict]:
 
     env_path = REPO_ROOT / "supabase" / ".env"
     if load_dotenv and env_path.is_file():
-        load_dotenv(env_path)
+        load_dotenv(env_path, override=True)
+
+    url = (os.environ.get("SUPABASE_URL") or "").rstrip("/")
+    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or ""
+    schema = (os.environ.get("SUPABASE_SCHEMA") or "opto").strip().lower()
+    if not url or not key:
+        return 500, {
+            "ok": False,
+            "message": "Configure SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY em supabase/.env.",
+        }
+
+    import urllib.error
+    import urllib.request
+
+    def _delete(table: str, id_col: str) -> None:
+        req = urllib.request.Request(
+            f"{url}/rest/v1/{table}?{id_col}=not.is.null",
+            data=b"{}",
+            method="DELETE",
+            headers={
+                "apikey": key,
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+                "Prefer": "return=minimal",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            if resp.getcode() not in (200, 204):
+                raise RuntimeError(f"{table} HTTP {resp.getcode()}")
+
+    try:
+        if schema in {"flat", "legacy", "scraper"}:
+            _delete("produtos", "id")
+        else:
+            # Opto: ordem respeitando FKs de produto
+            for table, pk in (
+                ("itens_recomendacao", "id_produto"),
+                ("usuario_favoritos", "id_favorito"),
+                ("precos", "id_preco"),
+                ("specs_tecnicas", "id_spec"),
+                ("scraper_latest", "id_latest"),
+                ("produtos", "id_produto"),
+            ):
+                try:
+                    _delete(table, pk)
+                except Exception as e:
+                    # tabelas opcionais / vazias
+                    if "404" not in str(e):
+                        raise
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")[:300]
+        return 502, {"ok": False, "message": f"Falha ao apagar ({e.code}): {body}"}
+    except Exception as e:
+        return 502, {"ok": False, "message": f"Falha ao apagar no Supabase: {e}"}
+
+    return 200, {"ok": True, "message": "Produtos/preços apagados no Supabase."}
+
+
+def _list_produtos() -> tuple[int, dict]:
+    """Lista anúncios via service_role (RLS do Opto bloqueia anon no browser)."""
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        load_dotenv = None  # type: ignore
+
+    env_path = REPO_ROOT / "supabase" / ".env"
+    if load_dotenv and env_path.is_file():
+        load_dotenv(env_path, override=True)
 
     url = (os.environ.get("SUPABASE_URL") or "").rstrip("/")
     key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or ""
@@ -812,30 +1274,101 @@ def _wipe_supabase(payload: dict) -> tuple[int, dict]:
         return 500, {
             "ok": False,
             "message": "Configure SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY em supabase/.env.",
+            "rows": [],
         }
 
+    import urllib.error
+    import urllib.parse
     import urllib.request
 
-    req = urllib.request.Request(
-        f"{url}/rest/v1/produtos?id=not.is.null",
-        data=b"{}",
-        method="DELETE",
-        headers={
-            "apikey": key,
-            "Authorization": f"Bearer {key}",
-            "Content-Type": "application/json",
-            "Prefer": "return=minimal",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            code = resp.getcode()
-    except Exception as e:
-        return 502, {"ok": False, "message": f"Falha ao apagar no Supabase: {e}"}
+    headers = {
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
+    }
+    rows_out: list[dict] = []
+    page = 1000
+    offset = 0
+    total: int | None = None
 
-    if code not in (200, 204):
-        return 502, {"ok": False, "message": f"Supabase retornou HTTP {code}."}
-    return 200, {"ok": True, "message": "Todos os produtos foram apagados."}
+    try:
+        while True:
+            qs = (
+                "select=payload,nome_loja,url_produto,nome,categoria,preco,last_seen_at"
+                f"&order=last_seen_at.desc.nullslast&limit={page}&offset={offset}"
+            )
+            req = urllib.request.Request(
+                f"{url}/rest/v1/scraper_latest?{qs}",
+                headers={
+                    **headers,
+                    **(
+                        {"Prefer": "count=exact", "Range": f"{offset}-{offset + page - 1}"}
+                        if offset == 0
+                        else {"Range": f"{offset}-{offset + page - 1}"}
+                    ),
+                },
+                method="GET",
+            )
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                if offset == 0:
+                    cr = resp.headers.get("Content-Range") or ""
+                    if "/" in cr and cr.split("/")[-1].isdigit():
+                        total = int(cr.split("/")[-1])
+                batch = json.loads(raw) if raw else []
+
+            if not isinstance(batch, list) or not batch:
+                break
+
+            for row in batch:
+                payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+                label = str(row.get("nome_loja") or "").strip().lower()
+                loja = payload.get("loja") or (
+                    "kabum"
+                    if label == "kabum"
+                    else "pichau"
+                    if label == "pichau"
+                    else "terabyte"
+                    if label == "terabyte"
+                    else label
+                )
+                item = {
+                    **payload,
+                    "loja": loja,
+                    "link": payload.get("link") or row.get("url_produto"),
+                    "nome_limpo": payload.get("nome_limpo") or row.get("nome"),
+                    "nome_original": payload.get("nome_original") or row.get("nome"),
+                    "categoria_display": payload.get("categoria_display")
+                    or row.get("categoria"),
+                    "preco": payload.get("preco")
+                    if payload.get("preco") is not None
+                    else row.get("preco"),
+                    "coletado_em": payload.get("coletado_em") or row.get("last_seen_at"),
+                    "imagem_url": payload.get("imagem_url"),
+                    "disponivel": payload.get("disponivel", True),
+                }
+                rows_out.append(item)
+
+            if len(batch) < page:
+                break
+            offset += page
+            if total is not None and offset >= total:
+                break
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")[:300]
+        return 502, {
+            "ok": False,
+            "message": f"Falha ao ler scraper_latest (HTTP {e.code}): {body}",
+            "rows": [],
+        }
+    except Exception as e:
+        return 502, {"ok": False, "message": f"Falha ao listar produtos: {e}", "rows": []}
+
+    return 200, {
+        "ok": True,
+        "rows": rows_out,
+        "total": total if total is not None else len(rows_out),
+        "message": f"{len(rows_out)} produto(s).",
+    }
 
 
 # ----------------------------------------------------------------------------
@@ -876,8 +1409,26 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/scraper/status":
             self._send_json(200, _status())
             return
+        if path == "/api/scraper/runs":
+            self._send_json(200, _runs_list())
+            return
+        if path.startswith("/api/scraper/runs/") and path.endswith("/log"):
+            run_id = path[len("/api/scraper/runs/") : -len("/log")]
+            code, body = _run_log(run_id)
+            self._send_json(code, body)
+            return
+        if path == "/api/scraper/analyst":
+            self._send_json(200, {"ok": True, "reports": _all_analyst_reports()})
+            return
+        if path == "/api/scraper/quarantine":
+            self._send_json(200, {"ok": True, "quarantine": _all_quarantine()})
+            return
         if path == "/api/inventory":
             self._send_json(200, {"inventory": _all_inventories()})
+            return
+        if path == "/api/produtos":
+            code, body = _list_produtos()
+            self._send_json(code, body)
             return
         self._serve_static()
 

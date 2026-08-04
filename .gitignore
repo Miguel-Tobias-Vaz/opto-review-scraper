@@ -4,6 +4,11 @@ __pycache__/
 *.egg-info/
 .venv/
 venv/
+.pytest_cache/
+.ruff_cache/
+
+# Backups / dumps locais (não versionar)
+supabase/backups/
 
 # Ambiente
 .env
@@ -16,6 +21,9 @@ venv/
 # Saída local do scraper
 scraper/data/produtos_*.json
 scraper/data/inventory_*.json
+scraper/data/analyst_*.json
+scraper/data/run_metrics_*.json
+scraper/data/incomplete_specs_*.json
 scraper/data/checkpoints/*.json
 scraper/logs/*.log
 scraper/logs/debug/

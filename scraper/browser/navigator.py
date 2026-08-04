@@ -163,6 +163,17 @@ def _looks_blocked(page) -> bool:
         title = (page.title() or "").lower()
         if "just a moment" in title or "attention required" in title:
             return True
+        if any(
+            m in title
+            for m in (
+                "503 service",
+                "502 bad gateway",
+                "504 gateway",
+                "service temporarily unavailable",
+                "service unavailable",
+            )
+        ):
+            return True
     except Exception:
         pass
 
@@ -188,6 +199,9 @@ def _looks_blocked(page) -> bool:
             "temporarily blocked",
             "error 1020",
             "attention required! | cloudflare",
+            "503 service temporarily unavailable",
+            "http error 503",
+            "<title>503",
         ]
         if any(m in html for m in markers):
             return True

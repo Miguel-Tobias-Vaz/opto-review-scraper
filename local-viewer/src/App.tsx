@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Moon, Sun, RefreshCw } from "lucide-react";
 import { Sidebar, type PageId } from "./components/layout/Sidebar";
 import { StatsCards } from "./components/dashboard/StatsCards";
@@ -10,6 +10,7 @@ import { MultiStoreMatches } from "./components/dashboard/MultiStoreMatches";
 import { ProductsTable } from "./components/products/ProductsTable";
 import { ScraperPanel } from "./components/scraper/ScraperPanel";
 import { InventoryPlan } from "./components/scraper/InventoryPlan";
+import { LogsPage } from "./components/scraper/LogsPage";
 import { fetchProdutos, type Produto } from "./lib/supabase";
 import { getStatus, type ScraperStatus } from "./lib/scraperApi";
 
@@ -25,6 +26,10 @@ const PAGE_TITLES: Record<PageId, { title: string; subtitle: string }> = {
   scraper: {
     title: "Scraper",
     subtitle: "Inicie, pare e acompanhe a coleta",
+  },
+  logs: {
+    title: "Logs",
+    subtitle: "Histórico de execuções e quantidade de scrapers rodados",
   },
 };
 
@@ -186,6 +191,8 @@ export default function App() {
               onChanged={refreshStatus}
             />
           )}
+
+          {page === "logs" && <LogsPage />}
         </div>
       </div>
     </div>

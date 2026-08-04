@@ -1,4 +1,4 @@
-# Disparo manual — qualquer loja (Pichau/Terabyte podem exigir proxy).
+# Disparo manual — Kabum livre; Pichau/Terabyte exigem SCRAPER_PROXY_URL.
 # Agendamento diário: kabum-daily.yml
 
 name: Scraper manual
@@ -21,11 +21,12 @@ on:
           - incremental
           - complete
           - simple
+          - analyst
         default: incremental
       limit:
         description: Produtos por categoria (0 = ilimitado)
         type: string
-        default: "2"
+        default: "0"
       category:
         description: Categorias CSV (vazio = todas)
         type: string
@@ -45,10 +46,10 @@ jobs:
       SCRAPER_PAGE_TIMEOUT_MS: "90000"
       SCRAPER_PDP_MAX_ATTEMPTS: "2"
       SCRAPER_CF_WAIT_SECONDS: "20"
-      # Opcional: cadastre SCRAPER_PROXY_URL nos Secrets para usar proxy no CI.
       SCRAPER_PROXY_URL: ${{ secrets.SCRAPER_PROXY_URL }}
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SUPABASE_SCHEMA: ${{ secrets.SUPABASE_SCHEMA }}
       API_URL: ${{ secrets.SCRAPER_API_URL }}
       SCRAPER_API_KEY: ${{ secrets.SCRAPER_API_KEY }}
     steps:
@@ -58,36 +59,51 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: requirements.txt
+
+      - name: Guard Pichau/Terabyte
+        run: |
+          STORE="${{ github.event.inputs.store }}"
+          if [ "$STORE" = "pichau" ] || [ "$STORE" = "terabyte" ]; then
+            if [ -z "${SCRAPER_PROXY_URL}" ]; then
+              echo "::error::Pichau/Terabyte no Actions exigem secret SCRAPER_PROXY_URL. Use Kabum ou rode local."
+              exit 1
+            fi
+          fi
+
       - name: Instalar dependencias
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           playwright install chromium --with-deps
+
       - name: Executar scraper
         run: |
           STORE="${{ github.event.inputs.store }}"
           MODE="${{ github.event.inputs.mode }}"
           LIMIT="${{ github.event.inputs.limit }}"
           CAT="${{ github.event.inputs.category }}"
-          if [ -z "$LIMIT" ]; then LIMIT="2"; fi
-          # Manual curto: --fresh. Para retomar após timeout, use Kabum diário.
+          if [ -z "$LIMIT" ]; then LIMIT="0"; fi
           CMD=(python -m scraper --store "$STORE" --mode "$MODE" --limit "$LIMIT" --fresh)
           if [ -n "$CAT" ]; then CMD+=(--category "$CAT"); fi
-          echo "Nota: Pichau/Terabyte no Actions costumam bloquear sem SCRAPER_PROXY_URL."
           "${CMD[@]}"
+
       - name: Publicar JSON
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: produtos-${{ github.event.inputs.store }}-manual-${{ github.run_number }}
-          path: scraper/data/produtos_${{ github.event.inputs.store }}.json
+          name: produtos-${{ github.event.inputs.store }}-${{ github.run_number }}
+          path: |
+            scraper/data/produtos_*.json
+            scraper/data/analyst_*.json
+            scraper/data/run_metrics_*.json
           if-no-files-found: warn
           retention-days: 7
+
       - name: Publicar log
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: log-${{ github.event.inputs.store }}-manual-${{ github.run_number }}
-          path: scraper/logs/scraper_${{ github.event.inputs.store }}.log
+          name: log-${{ github.event.inputs.store }}-${{ github.run_number }}
+          path: scraper/logs/
           if-no-files-found: ignore
           retention-days: 7

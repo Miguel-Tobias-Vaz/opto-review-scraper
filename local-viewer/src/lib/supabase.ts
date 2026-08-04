@@ -104,6 +104,36 @@ export async function fetchProdutos(): Promise<{
   error: string | null;
   warning: string | null;
 }> {
+  // Preferir API local (service_role): no Opto o RLS bloqueia a anon key.
+  try {
+    const res = await fetch("/api/produtos");
+    if (res.ok) {
+      const body = (await res.json()) as {
+        rows?: Produto[];
+        total?: number;
+        message?: string;
+      };
+      const rows = body.rows || [];
+      const total = body.total;
+      const warning =
+        total != null && total > rows.length
+          ? `O Supabase tem ${total.toLocaleString("pt-BR")} produtos; ` +
+            `o dashboard carregou ${rows.length.toLocaleString("pt-BR")}.`
+          : null;
+      return { rows: attachLojaCounts(rows), error: null, warning };
+    }
+    if (res.status !== 404) {
+      const body = (await res.json().catch(() => ({}))) as { message?: string };
+      return {
+        rows: [],
+        error: body.message || `API local HTTP ${res.status}`,
+        warning: null,
+      };
+    }
+  } catch {
+    /* API offline — tenta Supabase direto (anon) */
+  }
+
   const sb = getSupabase();
   if (!sb) {
     return { rows: [], error: getConfigError(), warning: null };
@@ -114,8 +144,55 @@ export async function fetchProdutos(): Promise<{
   const rows: Produto[] = [];
   let total: number | null = null;
 
+  // Schema Opto: anúncios ficam em scraper_latest (payload = row do scraper).
+  // Schema flat antigo: tabela produtos com loja/link.
+  const probe = await sb.from("scraper_latest").select("id_latest").limit(1);
+  const useOpto = !probe.error;
+
   for (let from = 0; from < maxRows; from += pageSize) {
     const to = Math.min(from + pageSize - 1, maxRows - 1);
+
+    if (useOpto) {
+      const { data, error, count } = await sb
+        .from("scraper_latest")
+        .select("payload,nome_loja,url_produto,nome,categoria,preco,last_seen_at", {
+          count: from === 0 ? "exact" : undefined,
+        })
+        .order("last_seen_at", { ascending: false })
+        .range(from, to);
+
+      if (error) return { rows: [], error: error.message, warning: null };
+      if (from === 0) total = count;
+
+      const batch = ((data as Array<Record<string, unknown>>) || []).map((row) => {
+        const payload = (row.payload as Produto | null) || ({} as Produto);
+        const label = String(row.nome_loja || "").toLowerCase();
+        const lojaFromLabel =
+          label === "kabum"
+            ? "kabum"
+            : label === "pichau"
+              ? "pichau"
+              : label === "terabyte"
+                ? "terabyte"
+                : label;
+        const loja = payload.loja || lojaFromLabel;
+        return {
+          ...payload,
+          loja,
+          link: payload.link || String(row.url_produto || ""),
+          nome_limpo: payload.nome_limpo || String(row.nome || ""),
+          categoria_display:
+            payload.categoria_display || String(row.categoria || ""),
+          preco: payload.preco ?? (row.preco as number | undefined),
+          coletado_em:
+            payload.coletado_em || String(row.last_seen_at || ""),
+        } as Produto;
+      });
+      rows.push(...batch);
+      if (batch.length < pageSize) break;
+      continue;
+    }
+
     const { data, error, count } = await sb
       .from("produtos")
       .select("*", { count: from === 0 ? "exact" : undefined })

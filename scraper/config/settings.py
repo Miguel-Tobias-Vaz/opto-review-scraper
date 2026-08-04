@@ -32,16 +32,15 @@ TEST_MAX_PAGES = 1
 # ==============================
 # Limite por categoria (por loja)
 # ==============================
-# Padrão: 2 itens por categoria em cada loja (Kabum, Pichau, Terabyte).
-# Env SCRAPER_PRODUCTS_PER_CATEGORY: vazio, 0, none, unlimited = ilimitado; caso contrário inteiro.
-_ppc = os.environ.get("SCRAPER_PRODUCTS_PER_CATEGORY", "2").strip().lower()
+# Padrão: ilimitado (0). Env SCRAPER_PRODUCTS_PER_CATEGORY para teto local/CI.
+_ppc = os.environ.get("SCRAPER_PRODUCTS_PER_CATEGORY", "0").strip().lower()
 if _ppc in ("", "0", "none", "unlimited", "ilimitado"):
     DEFAULT_PRODUCTS_PER_CATEGORY = None
 else:
     try:
         DEFAULT_PRODUCTS_PER_CATEGORY = int(_ppc)
     except ValueError:
-        DEFAULT_PRODUCTS_PER_CATEGORY = 2
+        DEFAULT_PRODUCTS_PER_CATEGORY = None
 
 # ==============================
 # CHECKPOINT

@@ -3,16 +3,18 @@ import {
   LayoutDashboard,
   Package,
   Play,
+  ScrollText,
   ChevronsRight,
   type LucideIcon,
 } from "lucide-react";
 
-export type PageId = "dashboard" | "produtos" | "scraper";
+export type PageId = "dashboard" | "produtos" | "scraper" | "logs";
 
 const NAV: { id: PageId; title: string; icon: LucideIcon }[] = [
   { id: "dashboard", title: "Dashboard", icon: LayoutDashboard },
   { id: "produtos", title: "Produtos", icon: Package },
   { id: "scraper", title: "Scraper", icon: Play },
+  { id: "logs", title: "Logs", icon: ScrollText },
 ];
 
 interface SidebarProps {

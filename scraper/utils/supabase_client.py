@@ -29,6 +29,7 @@ SUPABASE_URL = (os.getenv("SUPABASE_URL") or "").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_ANON_KEY")
 TABLE = os.getenv("SUPABASE_TABLE", "produtos")
 BATCH_SIZE = max(1, int(os.getenv("SUPABASE_BATCH_SIZE", "100")))
+SCHEMA_MODE = (os.getenv("SUPABASE_SCHEMA") or "opto").strip().lower()
 
 _listing_hash_supported: bool | None = None
 _grupo_produto_supported: bool | None = None
@@ -36,6 +37,10 @@ _grupo_produto_supported: bool | None = None
 
 def is_configured() -> bool:
     return bool(SUPABASE_URL and SUPABASE_KEY)
+
+
+def is_opto_schema() -> bool:
+    return SCHEMA_MODE not in {"flat", "legacy", "scraper"}
 
 
 def _headers(*, prefer: Optional[str] = None) -> dict:
@@ -121,6 +126,11 @@ def fetch_listing_index(loja: str) -> Dict[str, str]:
         logger.warning("Supabase não configurado — índice incremental vazio.")
         return {}
 
+    if is_opto_schema():
+        from scraper.utils.supabase_opto import fetch_listing_index_opto
+
+        return fetch_listing_index_opto(SUPABASE_URL, SUPABASE_KEY, loja)
+
     store = str(loja).strip().lower()
     index: Dict[str, str] = {}
     page_size = 1000
@@ -177,6 +187,75 @@ def fetch_listing_index(loja: str) -> Dict[str, str]:
     return index
 
 
+def fetch_listing_catalog(loja: str) -> Dict[str, dict]:
+    """
+    Mapa link_normalizado → {listing_hash, categoria, disponivel, nome, preco, link}.
+    Usado pelo modo analyst para classificar new/changed/missing.
+    """
+    if not is_configured():
+        logger.warning("Supabase não configurado — catálogo analyst vazio.")
+        return {}
+
+    if is_opto_schema():
+        from scraper.utils.supabase_opto import fetch_listing_catalog_opto
+
+        return fetch_listing_catalog_opto(SUPABASE_URL, SUPABASE_KEY, loja)
+
+    store = str(loja).strip().lower()
+    catalog: Dict[str, dict] = {}
+    page_size = 1000
+    offset = 0
+    select = "link,listing_hash,categoria,disponivel,nome_limpo,nome_original,preco,preco_sem_desconto"
+
+    while True:
+        url = (
+            f"{SUPABASE_URL}/rest/v1/{TABLE}"
+            f"?loja=eq.{quote(store, safe='')}"
+            f"&select={select}"
+            f"&order=link.asc"
+            f"&limit={page_size}&offset={offset}"
+        )
+        resp = requests.get(url, headers=_headers(), timeout=60)
+        if resp.status_code not in (200, 206):
+            # Fallback sem colunas opcionais
+            if offset == 0 and "listing_hash" in select:
+                select = "link,categoria,disponivel,nome_limpo,nome_original,preco,preco_sem_desconto"
+                continue
+            raise RuntimeError(f"Supabase GET catalog {resp.status_code}: {resp.text[:400]}")
+
+        rows = resp.json() or []
+        if not rows:
+            break
+
+        for row in rows:
+            link = row.get("link")
+            if not link:
+                continue
+            key = _normalize_product_link(link)
+            nome = row.get("nome_limpo") or row.get("nome_original")
+            h = row.get("listing_hash") or compute_listing_hash(
+                nome,
+                row.get("preco"),
+                row.get("preco_sem_desconto"),
+                bool(row.get("disponivel", True)),
+            )
+            catalog[key] = {
+                "listing_hash": str(h),
+                "categoria": str(row.get("categoria") or "").strip().lower() or None,
+                "disponivel": bool(row.get("disponivel", True)),
+                "nome": nome,
+                "preco": row.get("preco"),
+                "link": link,
+            }
+
+        if len(rows) < page_size:
+            break
+        offset += page_size
+
+    logger.info("Catálogo Supabase %s: %s produtos", store, len(catalog))
+    return catalog
+
+
 def upsert_products(products: list[dict]) -> int:
     """Upsert lote no Supabase (on_conflict=loja,link). Retorna quantidade enviada."""
     global _grupo_produto_supported, _listing_hash_supported
@@ -186,6 +265,11 @@ def upsert_products(products: list[dict]) -> int:
     if not is_configured():
         logger.warning("Supabase não configurado — upsert ignorado (%s itens).", len(products))
         return 0
+
+    if is_opto_schema():
+        from scraper.utils.supabase_opto import upsert_products_opto
+
+        return upsert_products_opto(SUPABASE_URL, SUPABASE_KEY, products, BATCH_SIZE)
 
     include_grupo = _grupo_produto_supported is not False
     include_hash = _listing_hash_supported is not False
@@ -255,6 +339,11 @@ def patch_listing_fields(products: list[dict]) -> int:
         logger.warning("Supabase não configurado — patch de listagem ignorado.")
         return 0
 
+    if is_opto_schema():
+        from scraper.utils.supabase_opto import patch_listing_fields_opto
+
+        return patch_listing_fields_opto(SUPABASE_URL, SUPABASE_KEY, products, BATCH_SIZE)
+
     updated = 0
     for item in products:
         loja = item.get("loja")
@@ -307,6 +396,11 @@ def mark_links_unavailable(loja: str, links: set[str] | list[str]) -> int:
     if not is_configured():
         return 0
 
+    if is_opto_schema():
+        from scraper.utils.supabase_opto import mark_links_unavailable_opto
+
+        return mark_links_unavailable_opto(SUPABASE_URL, SUPABASE_KEY, loja, links)
+
     store = str(loja).strip().lower()
     targets = sorted({_normalize_product_link(link) for link in links if link})
     if not targets:
@@ -357,6 +451,13 @@ def mark_missing_unavailable(
     if not is_configured():
         logger.warning("Supabase não configurado — reconciliação de estoque ignorada.")
         return 0
+
+    if is_opto_schema():
+        from scraper.utils.supabase_opto import mark_missing_unavailable_opto
+
+        return mark_missing_unavailable_opto(
+            SUPABASE_URL, SUPABASE_KEY, loja, seen_links, categories=categories
+        )
 
     store = str(loja).strip().lower()
     seen = {_normalize_product_link(link) for link in seen_links if link}
@@ -429,6 +530,12 @@ def require_incremental_schema() -> None:
             "Supabase não configurado (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY)."
         )
 
+    if is_opto_schema():
+        from scraper.utils.supabase_opto import require_opto_schema
+
+        require_opto_schema(SUPABASE_URL, SUPABASE_KEY)
+        return
+
     global _listing_hash_supported, _grupo_produto_supported
 
     hash_url = f"{SUPABASE_URL}/rest/v1/{TABLE}?select=listing_hash&limit=1"
@@ -466,6 +573,11 @@ def count_products_by_store(*, timeout: float = 8.0) -> dict[str, int]:
     """Contagem de produtos disponíveis por loja (service_role)."""
     if not is_configured():
         return {}
+    if is_opto_schema():
+        from scraper.utils.supabase_opto import count_products_by_store_opto
+
+        return count_products_by_store_opto(SUPABASE_URL, SUPABASE_KEY, timeout=timeout)
+
     counts: dict[str, int] = {}
     for store in ("kabum", "pichau", "terabyte"):
         url = (

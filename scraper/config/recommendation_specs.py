@@ -77,11 +77,48 @@ RECOMMENDATION_SPEC_ORDER: Dict[str, List[str]] = {
         "formato",
         "velocidade_leitura",
     ],
+    "ssd_m2": [
+        "marca",
+        "modelo",
+        "capacidade",
+        "formato",
+        "velocidade_leitura",
+    ],
     "fonte": [
         "marca",
         "modelo",
         "potencia_w",
         "certificacao",
+        "formato",
+    ],
+    "microfone": [
+        "marca",
+        "modelo",
+        "conectividade",
+    ],
+    "controle": [
+        "marca",
+        "modelo",
+        "conectividade",
+    ],
+    "cooler": [
+        "marca",
+        "modelo",
+        "socket",
+    ],
+    "fans": [
+        "marca",
+        "modelo",
+    ],
+    "gabinete": [
+        "marca",
+        "modelo",
+        "formato",
+    ],
+    "armazenamento": [
+        "marca",
+        "modelo",
+        "capacidade",
         "formato",
     ],
 }

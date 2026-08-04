@@ -1,0 +1,111 @@
+# Analista manual — só vitrine × listing_hash (sem PDP).
+# O Kabum diário já roda o analista antes do incremental; use este workflow
+# para disparos avulsos (Pichau/Terabyte local/proxy, debug de categoria).
+
+name: Analista manual
+
+on:
+  workflow_dispatch:
+    inputs:
+      category:
+        description: Categorias CSV (vazio = todas)
+        type: string
+        default: ""
+      limit:
+        description: Máx. cards por categoria (0 = ilimitado)
+        type: string
+        default: "0"
+      store:
+        description: Loja
+        type: choice
+        options:
+          - kabum
+          - pichau
+          - terabyte
+        default: kabum
+
+concurrency:
+  group: analyst-manual-${{ github.event.inputs.store || 'kabum' }}
+  cancel-in-progress: false
+
+jobs:
+  analyst:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    env:
+      SCRAPER_CI: "1"
+      SCRAPER_HEADLESS: "1"
+      SCRAPER_PAGE_TIMEOUT_MS: "90000"
+      SCRAPER_CF_WAIT_SECONDS: "20"
+      SCRAPER_PROXY_URL: ${{ secrets.SCRAPER_PROXY_URL }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SUPABASE_SCHEMA: ${{ secrets.SUPABASE_SCHEMA }}
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Guard Pichau/Terabyte
+        run: |
+          STORE="${{ github.event.inputs.store }}"
+          if [ "$STORE" = "pichau" ] || [ "$STORE" = "terabyte" ]; then
+            if [ -z "${SCRAPER_PROXY_URL}" ]; then
+              echo "::error::Pichau/Terabyte exigem SCRAPER_PROXY_URL no Actions."
+              exit 1
+            fi
+          fi
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          playwright install chromium --with-deps
+
+      - name: Rodar analista
+        id: analyst
+        run: |
+          STORE="${{ github.event.inputs.store || 'kabum' }}"
+          LIMIT="${{ github.event.inputs.limit || '0' }}"
+          CAT="${{ github.event.inputs.category || '' }}"
+          if [ -z "$LIMIT" ]; then LIMIT="0"; fi
+          CMD=(python -m scraper --store "$STORE" --mode analyst --limit "$LIMIT")
+          if [ -n "$CAT" ]; then CMD+=(--category "$CAT"); fi
+          "${CMD[@]}"
+          echo "store=$STORE" >> "$GITHUB_OUTPUT"
+          echo "report=scraper/data/analyst_${STORE}_latest.json" >> "$GITHUB_OUTPUT"
+
+      - name: Summary
+        if: always()
+        env:
+          REPORT_PATH: ${{ steps.analyst.outputs.report }}
+          STORE_NAME: ${{ steps.analyst.outputs.store || 'kabum' }}
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os, pathlib
+          store = os.environ.get("STORE_NAME") or "kabum"
+          print(f"## Analista — {store}")
+          p = pathlib.Path(os.environ.get("REPORT_PATH") or "")
+          if not p.is_file():
+              print("Nenhum relatório gerado.")
+              raise SystemExit(0)
+          data = json.loads(p.read_text(encoding="utf-8"))
+          r = data.get("resumo") or {}
+          print(f"- new=**{r.get('new',0)}** changed=**{r.get('changed',0)}** unchanged=**{r.get('unchanged',0)}** missing=**{r.get('missing',0)}**")
+          print(f"- broken={len(r.get('broken_categories') or [])}")
+          PY
+
+      - name: Publicar relatório
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: analyst-${{ steps.analyst.outputs.store || 'kabum' }}-${{ github.run_number }}
+          path: scraper/data/analyst_*.json
+          if-no-files-found: warn
+          retention-days: 14

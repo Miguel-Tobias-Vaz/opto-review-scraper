@@ -1,14 +1,14 @@
-# Kabum diário — modo incremental (Supabase = fonte da verdade).
-# Duas janelas por dia, categorias diferentes, para caber no timeout do Actions.
-# Usa --resume + cache de checkpoint: timeout não perde o progresso da onda.
+# Kabum diário — analista (diff) + incremental dirigido (só new/changed).
+# Ondas: manhã = categorias quentes; noite = resto.
+# Pichau/Terabyte ficam fora deste CI (bloqueio sem proxy/perfil).
 
 name: Kabum diário (incremental)
 
 on:
   schedule:
-    # 06:00 BRT (09:00 UTC) — periféricos
+    # 06:00 BRT (09:00 UTC) — quentes
     - cron: "0 9 * * *"
-    # 18:00 BRT (21:00 UTC) — hardware
+    # 18:00 BRT (21:00 UTC) — resto
     - cron: "0 21 * * *"
   workflow_dispatch:
     inputs:
@@ -16,10 +16,10 @@ on:
         description: Fatia (manual). Agenda ignora este campo.
         type: choice
         options:
-          - perifericos
-          - hardware
+          - quentes
+          - resto
           - todas
-        default: perifericos
+        default: quentes
       limit:
         description: Produtos por categoria (0 = ilimitado)
         type: string
@@ -28,20 +28,16 @@ on:
         description: Categorias CSV (sobrescreve a fatia se preenchido)
         type: string
         default: ""
-      mode:
-        description: Modo
-        type: choice
-        options:
-          - incremental
-          - complete
-        default: incremental
+      skip_analyst:
+        description: Pular analista e rodar incremental normal na fatia
+        type: boolean
+        default: false
       fresh:
         description: Ignorar checkpoint (começar do zero)
         type: boolean
         default: false
 
 concurrency:
-  # Manhã e noite não se cancelam; manuais isolados por categoria
   group: kabum-daily-${{ github.event.schedule || github.event.inputs.category || 'manual' }}
   cancel-in-progress: false
 
@@ -57,10 +53,10 @@ jobs:
       SCRAPER_PDP_MAX_ATTEMPTS: "2"
       SCRAPER_CF_WAIT_SECONDS: "20"
       SCRAPER_MAX_FLUSH_ERRORS: "3"
-      # Opcional: cadastre SCRAPER_PROXY_URL nos Secrets para usar proxy no CI.
       SCRAPER_PROXY_URL: ${{ secrets.SCRAPER_PROXY_URL }}
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SUPABASE_SCHEMA: ${{ secrets.SUPABASE_SCHEMA }}
       API_URL: ${{ secrets.SCRAPER_API_URL }}
       SCRAPER_API_KEY: ${{ secrets.SCRAPER_API_KEY }}
 
@@ -82,39 +78,41 @@ jobs:
       - name: Definir onda
         id: wave
         run: |
-          PERIF="teclado,fone_de_ouvido,mouse,monitores"
-          HARD="processadores,placa_mae,memorias,placa_de_video,ssd,fonte"
+          # Quentes: alto giro / preço muda mais
+          HOT="mouse,teclado,fone_de_ouvido,placa_de_video,monitores,controle"
+          # Resto: hardware + periféricos restantes
+          REST="processadores,placa_mae,memorias,ssd,ssd_m2,fonte,cooler,fans,gabinete,microfone"
 
           if [ "${{ github.event_name }}" = "schedule" ]; then
             case "${{ github.event.schedule }}" in
               "0 9 * * *")
-                CAT="$PERIF"
-                WAVE="perifericos"
+                CAT="$HOT"
+                WAVE="quentes"
                 ;;
               "0 21 * * *")
-                CAT="$HARD"
-                WAVE="hardware"
+                CAT="$REST"
+                WAVE="resto"
                 ;;
               *)
-                CAT="$PERIF"
-                WAVE="perifericos"
+                CAT="$HOT"
+                WAVE="quentes"
                 ;;
             esac
           else
             CUSTOM="${{ github.event.inputs.category || '' }}"
-            WAVE_IN="${{ github.event.inputs.wave || 'perifericos' }}"
+            WAVE_IN="${{ github.event.inputs.wave || 'quentes' }}"
             if [ -n "$CUSTOM" ]; then
               CAT="$CUSTOM"
               WAVE="custom"
-            elif [ "$WAVE_IN" = "hardware" ]; then
-              CAT="$HARD"
-              WAVE="hardware"
+            elif [ "$WAVE_IN" = "resto" ]; then
+              CAT="$REST"
+              WAVE="resto"
             elif [ "$WAVE_IN" = "todas" ]; then
               CAT=""
               WAVE="todas"
             else
-              CAT="$PERIF"
-              WAVE="perifericos"
+              CAT="$HOT"
+              WAVE="quentes"
             fi
           fi
 
@@ -131,24 +129,70 @@ jobs:
           restore-keys: |
             kabum-ck-${{ steps.wave.outputs.wave }}-
 
-      - name: Scraper Kabum
-        id: scrape
+      - name: Analista (diff sem PDP)
+        id: analyst
+        if: ${{ github.event.inputs.skip_analyst != true }}
         run: |
-          MODE="${{ github.event.inputs.mode || 'incremental' }}"
-          LIMIT="${{ github.event.inputs.limit || '0' }}"
-          if [ -z "$LIMIT" ]; then LIMIT="0"; fi
           CAT="${{ steps.wave.outputs.categories }}"
-          FRESH="${{ github.event.inputs.fresh }}"
-
-          if [ "$FRESH" = "true" ]; then
-            CMD=(python -m scraper --store kabum --mode "$MODE" --limit "$LIMIT" --fresh)
-          else
-            CMD=(python -m scraper --store kabum --mode "$MODE" --limit "$LIMIT" --resume)
-          fi
+          CMD=(python -m scraper --store kabum --mode analyst --limit 0)
           if [ -n "$CAT" ]; then
             CMD+=(--category "$CAT")
           fi
           "${CMD[@]}"
+          echo "report=scraper/data/analyst_kabum_latest.json" >> "$GITHUB_OUTPUT"
+
+      - name: Scraper Kabum (dirigido)
+        id: scrape
+        run: |
+          LIMIT="${{ github.event.inputs.limit || '0' }}"
+          if [ -z "$LIMIT" ]; then LIMIT="0"; fi
+          CAT="${{ steps.wave.outputs.categories }}"
+          FRESH="${{ github.event.inputs.fresh }}"
+          SKIP_A="${{ github.event.inputs.skip_analyst }}"
+
+          if [ "$FRESH" = "true" ]; then
+            CMD=(python -m scraper --store kabum --mode incremental --limit "$LIMIT" --fresh)
+          else
+            CMD=(python -m scraper --store kabum --mode incremental --limit "$LIMIT" --resume)
+          fi
+          if [ -n "$CAT" ]; then
+            CMD+=(--category "$CAT")
+          fi
+          if [ "$SKIP_A" != "true" ] && [ -f scraper/data/analyst_kabum_latest.json ]; then
+            CMD+=(--only-changed-from latest)
+          fi
+          "${CMD[@]}"
+
+      - name: Summary métricas
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, pathlib
+          p = pathlib.Path("scraper/data/run_metrics_kabum.json")
+          print("## Kabum — métricas")
+          if not p.is_file():
+              print("Sem run_metrics_kabum.json")
+              raise SystemExit(0)
+          m = json.loads(p.read_text(encoding="utf-8"))
+          inc = m.get("incremental") or {}
+          print(f"- Coletados: **{m.get('coletados')}**")
+          print(f"- PDPs abertas: **{m.get('pdp_abertas')}** ({m.get('pct_pdp_sobre_trabalho') or m.get('pct_pdp_abertas')}%)")
+          print(f"- Unchanged: **{inc.get('unchanged')}** ({m.get('pct_unchanged')}%)")
+          print(f"- Specs incompletas: **{m.get('incomplete_specs')}** ({m.get('pct_specs_incompletas')}%)")
+          print(f"- Listing patches: **{m.get('listing_patches')}**")
+          print(f"- Directed skipped: **{m.get('directed_skipped')}**")
+          print(f"- Completeness retries: **{m.get('completeness_retries')}**")
+          PY
+          if [ -f scraper/data/analyst_kabum_latest.json ]; then
+            python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, pathlib
+          d = json.loads(pathlib.Path("scraper/data/analyst_kabum_latest.json").read_text(encoding="utf-8"))
+          r = d.get("resumo") or {}
+          print("## Analista (pré-coleta)")
+          print(f"- new={r.get('new')} changed={r.get('changed')} unchanged={r.get('unchanged')} missing={r.get('missing')}")
+          print(f"- broken={len(r.get('broken_categories') or [])}")
+          PY
+          fi
 
       - name: Salvar checkpoint
         if: ${{ always() && github.event.inputs.fresh != true }}
@@ -162,7 +206,10 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: produtos-kabum-${{ steps.wave.outputs.wave || 'run' }}-${{ github.run_number }}
-          path: scraper/data/produtos_kabum.json
+          path: |
+            scraper/data/produtos_kabum.json
+            scraper/data/analyst_kabum_*.json
+            scraper/data/run_metrics_kabum.json
           if-no-files-found: warn
           retention-days: 7
 

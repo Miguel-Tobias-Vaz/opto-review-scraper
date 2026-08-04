@@ -7,7 +7,11 @@ from urllib.parse import unquote, urljoin, urlparse
 
 from scraper.browser.navigator import _dump_debug, is_page_unavailable
 from scraper.extractors.product_record import is_valid_product_link
-from scraper.utils.helpers import clean_price, normalize_name
+from scraper.extractors.product_details import (
+    _looks_like_installment_pair,
+    _parse_pichau_price_box,
+)
+from scraper.utils.helpers import clean_price, normalize_name, is_error_page_name
 from scraper.utils.normalizer import _strip_parcelamento_do_texto
 
 # Variações comuns em listagens (Terabyte/Kabum)
@@ -97,8 +101,12 @@ def prepare_listing_page(page, store_module) -> None:
 def _coerce_listing_prices_sane(preco, preco_sem_desconto):
     """
     Descarta preço antigo incoerente com o atual na vitrine.
-    Evita min/max em texto do card pegando R$ de vizinhos (ex.: Kabum).
+    Evita min/max em texto do card pegando R$ de vizinhos (ex.: Kabum)
+    e parcela (ex.: 79,41 × 12 ≈ 952,93) como se fosse à vista.
     """
+    if preco is not None and preco_sem_desconto is not None:
+        if _looks_like_installment_pair(preco, preco_sem_desconto):
+            return preco_sem_desconto, None
     if preco is None or preco_sem_desconto is None:
         return preco, preco_sem_desconto
     if preco_sem_desconto <= preco:
@@ -116,8 +124,10 @@ def _get_root_domain(url: str) -> str:
 
 
 def _is_junk_listing_name(nome: Optional[str]) -> bool:
-    """Rejeita título de vitrine que é só domínio, URL ou lixo curto."""
+    """Rejeita título de vitrine que é só domínio, URL, erro HTTP ou lixo curto."""
     if not nome or len(str(nome).strip()) < 6:
+        return True
+    if is_error_page_name(nome):
         return True
     n = re.sub(r"\s+", " ", str(nome).strip().lower())
     if n.startswith("http://") or n.startswith("https://"):
@@ -249,7 +259,9 @@ def _extract_prices_from_text(text: str):
     if not text:
         return (None, None)
 
-    matches = PRICE_RE.findall(text)
+    # Sem strip, "R$ 952,93 em até 12x de R$ 79,41" → min() = parcela.
+    cleaned = _strip_parcelamento_do_texto(text)
+    matches = PRICE_RE.findall(cleaned)
     if not matches:
         return (None, None)
 
@@ -259,15 +271,13 @@ def _extract_prices_from_text(text: str):
     if not values:
         return (None, None)
 
-    lowered = text.lower()
-
-    if ("x de r$" in lowered or "em até" in lowered) and len(values) >= 3:
-        values = values[:-1]
-
     if len(values) == 1:
         return (values[0], None)
 
-    return (min(values), max(values))
+    lo, hi = min(values), max(values)
+    if _looks_like_installment_pair(lo, hi):
+        return (hi, None)
+    return (lo, hi)
 
 
 def _terabyte_is_sold_out(container) -> bool:
@@ -899,6 +909,29 @@ def extract_product_cards(page, store_module, max_items=None):
                         preco = p1
                         if preco_sem_desconto is None:
                             preco_sem_desconto = p2
+            elif store_name == "pichau":
+                preco, preco_sem_desconto = _extract_prices_by_store(container, store_module)
+                if (
+                    preco is None
+                    or preco_sem_desconto is None
+                    or _looks_like_installment_pair(preco, preco_sem_desconto)
+                ):
+                    vista, total = _parse_pichau_price_box(container_text or "")
+                    if vista is not None and (
+                        preco is None
+                        or _looks_like_installment_pair(preco, preco_sem_desconto or total)
+                    ):
+                        preco = vista
+                    if total is not None and (
+                        preco_sem_desconto is None
+                        or _looks_like_installment_pair(preco, preco_sem_desconto)
+                    ):
+                        preco_sem_desconto = total
+                if preco is None:
+                    p1, p2 = _extract_prices_from_text(container_text or "")
+                    preco = p1
+                    if preco_sem_desconto is None:
+                        preco_sem_desconto = p2
             else:
                 preco, preco_sem_desconto = _extract_prices_by_store(container, store_module)
 
