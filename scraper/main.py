@@ -300,7 +300,11 @@ def _ask_resume_checkpoint(checkpoint):
     print("\n1) Retomar checkpoint")
     print("2) Ignorar checkpoint e começar do zero")
 
-    choice = input("Escolha (1/2): ").strip()
+    try:
+        choice = input("Escolha (1/2): ").strip()
+    except EOFError:  # Windows: stdin=NUL (painel) passa no isatty() mas não tem resposta
+        logging.info("Sem resposta no terminal — checkpoint ignorado (use --resume ou --fresh).")
+        return False
     return choice == "1"
 
 
