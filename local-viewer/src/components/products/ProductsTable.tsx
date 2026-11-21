@@ -189,7 +189,7 @@ export function ProductsTable({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Buscar por nome, marca, specs (DPI, socket…)…"
-          className="flex-1 min-w-56 rounded-lg border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 px-3 py-2 text-sm text-gray-900 dark:text-gray-100 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-white"
+          className="flex-1 min-w-56 rounded-lg border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 px-3 py-2 text-sm text-gray-900 dark:text-gray-100 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-brand-500"
         />
         <select
           value={filterLoja}
@@ -220,7 +220,7 @@ export function ProductsTable({
           title="Mostra só produtos encontrados em 2 ou mais lojas"
           className={`rounded-lg border px-3 py-2 text-sm transition-colors ${
             multiStoreOnly
-              ? "border-white bg-neutral-100 dark:bg-neutral-900 text-neutral-900 dark:text-white"
+              ? "border-brand-500 bg-brand-500/15 text-white"
               : "border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100"
           }`}
         >
@@ -363,7 +363,7 @@ export function ProductsTable({
                         title={row.lojas_lista || "Só nesta loja"}
                         className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-medium ${
                           (row.qtd_lojas ?? 1) >= 2
-                            ? "bg-neutral-900 text-white dark:bg-white dark:text-black"
+                            ? "bg-brand-500 text-white"
                             : "bg-gray-100 dark:bg-neutral-900 text-gray-600 dark:text-gray-400"
                         }`}
                       >

@@ -28,32 +28,26 @@ opto-review-scraper/
 ├── local-viewer/            # dashboard React + API local (server.py)
 ├── supabase/                # schema e migrations
 ├── scripts/                 # import e wrappers
-├── iniciar-scraper.ps1      # launcher Windows do scraper
+├── instalar.bat            # instala tudo (Python, Node, deps, build, chaves)
+├── iniciar.bat             # abre o dashboard em http://localhost:8088
+├── iniciar-scraper.bat     # scraper pela linha de comando
 └── requirements.txt
 ```
 
 ---
 
-## Início rápido
+## Início rápido (Windows)
 
-### Windows — scraper
+1. Dois cliques em **`instalar.bat`** — instala Python/Node (via winget, se faltar),
+   dependências, Chromium, build do dashboard, e abre os arquivos de chave
+   (`supabase\.env`, `scraper\.env`, `local-viewer\public\config.js`) para preencher.
+2. Dois cliques em **`iniciar.bat`** — abre o dashboard em http://localhost:8088.
 
-```powershell
-git clone https://github.com/SEU_USUARIO/opto-review-scraper.git
-cd opto-review-scraper
-.\iniciar-scraper.ps1 -Setup
-.\iniciar-scraper.ps1
-```
+Scraper sem dashboard: `iniciar-scraper.bat` (menu) ou
+`iniciar-scraper.bat --store pichau --mode incremental --limit 0`.
 
-### Windows — dashboard
-
-```powershell
-cd local-viewer
-# copie config.example.js → public\config.js e preencha o Supabase
-.\iniciar.ps1
-```
-
-Abre http://localhost:5173 (dev) com API em http://localhost:8088.
+Desenvolvimento do dashboard (hot reload): `cd local-viewer`, `python server.py`
+numa janela e `npm run dev` em outra → http://localhost:5173.
 
 ### Linux / macOS
 

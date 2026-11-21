@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Play, Square, Loader2, Terminal, Zap, RotateCcw, Clock } from "lucide-react";
+import { Play, Square, Loader2, Terminal, Zap, RotateCcw } from "lucide-react";
 import {
   startScraper,
   stopScraper,
@@ -13,43 +13,40 @@ import {
   duracaoEntre,
   labelCategoria,
   num,
+  categoriasDaLoja,
 } from "../../lib/format";
 import { InventoryPlan, ScannerCoverage } from "./InventoryPlan";
 
 const STORES: StoreOption[] = ["pichau", "terabyte", "kabum"];
 
-const MODES: { value: ModeOption; label: string; hint: string }[] = [
+const MODES: { value: ModeOption; label: string; short: string; group: string }[] = [
   {
     value: "incremental",
     label: "Incremental",
-    hint: "Abre a página do produto só se ele é novo ou mudou de preço. Uso diário.",
+    group: "Comparação",
+    short: "Atualiza preço e ficha só do que é novo ou mudou.",
   },
   {
     value: "complete",
     label: "Completo",
-    hint: "Abre a página de todos os produtos. Mais lento, para revisão semanal.",
+    group: "Comparação",
+    short: "Relê a ficha de todos os produtos.",
   },
   {
     value: "simple",
     label: "Simples",
-    hint: "Só a vitrine: nome, preço e imagem, sem especificações.",
-  },
-  {
-    value: "inventory",
-    label: "Inventário",
-    hint: "Não coleta nada: conta quantos produtos e páginas cada categoria tem. Gera o plano em ~1 min por loja.",
+    group: "Medição",
+    short: "Só nome, preço e imagem da vitrine.",
   },
   {
     value: "scanner",
     label: "Scanner",
-    hint: "Percorre a listagem inteira e mede quantos dados cada loja entrega por item, com amostra de páginas de produto.",
-  },
-  {
-    value: "analyst",
-    label: "Analista",
-    hint: "Compara a vitrine com o banco (listing_hash). Não abre PDP nem grava produtos — só reporta novos, alterados e sumidos.",
+    group: "Medição",
+    short: "Mede quantos dados cada loja entrega.",
   },
 ];
+
+const MODE_GROUPS = ["Comparação", "Medição"] as const;
 
 interface ScraperPanelProps {
   status: ScraperStatus | null;
@@ -67,22 +64,104 @@ function useCronometro(ativo: boolean) {
   }, [ativo]);
 }
 
-/** Início mais antigo e fim mais recente entre os jobs. */
-function janelaDeExecucao(jobs: ScraperJob[]): {
-  inicio: string | null;
-  fim: string | null;
-} {
-  const inicios = jobs.map((j) => j.started_at).filter(Boolean) as string[];
-  if (inicios.length === 0) return { inicio: null, fim: null };
-
-  const inicio = inicios.reduce((a, b) => (a < b ? a : b));
-  if (jobs.some((j) => j.running)) return { inicio, fim: null };
-
-  const fins = jobs.map((j) => j.finished_at).filter(Boolean) as string[];
-  return { inicio, fim: fins.length ? fins.reduce((a, b) => (a > b ? a : b)) : null };
+function ProgressRing({
+  percent,
+  done,
+  total,
+  ringId,
+}: {
+  percent: number;
+  done: number;
+  total: number;
+  ringId: string;
+}) {
+  const r = 52;
+  const c = 2 * Math.PI * r;
+  const offset = c - (Math.min(100, Math.max(0, percent)) / 100) * c;
+  return (
+    <div className="relative h-36 w-36 shrink-0">
+      <svg viewBox="0 0 128 128" className="h-full w-full -rotate-90">
+        <defs>
+          <linearGradient id={ringId} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#38bdf8" />
+            <stop offset="100%" stopColor="#a78bfa" />
+          </linearGradient>
+        </defs>
+        <circle
+          cx="64"
+          cy="64"
+          r={r}
+          fill="none"
+          stroke="currentColor"
+          className="text-gray-200 dark:text-neutral-800"
+          strokeWidth="10"
+        />
+        <circle
+          cx="64"
+          cy="64"
+          r={r}
+          fill="none"
+          stroke={`url(#${ringId})`}
+          strokeWidth="10"
+          strokeLinecap="round"
+          strokeDasharray={c}
+          strokeDashoffset={offset}
+          className="transition-[stroke-dashoffset] duration-700"
+        />
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center">
+        <span className="text-3xl font-bold tabular-nums text-gray-900 dark:text-white">
+          {percent.toFixed(0)}%
+        </span>
+        <span className="text-xs tabular-nums text-gray-500 dark:text-gray-400">
+          {done} / {total}
+        </span>
+        <span className="text-[10px] text-gray-400 dark:text-gray-500">
+          categorias
+        </span>
+      </div>
+    </div>
+  );
 }
 
-function JobProgress({
+function MetricCard({
+  label,
+  value,
+  alert,
+}: {
+  label: string;
+  value: string;
+  alert?: boolean;
+}) {
+  return (
+    <div className="rounded-lg border border-gray-200 dark:border-neutral-800 bg-gray-50 dark:bg-neutral-900 px-3 py-2.5">
+      <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+        {label}
+      </p>
+      <p
+        className={`mt-0.5 text-lg font-bold tabular-nums ${
+          alert
+            ? "text-red-600 dark:text-red-400"
+            : "text-gray-900 dark:text-white"
+        }`}
+      >
+        {value}
+      </p>
+    </div>
+  );
+}
+
+function ignoredOf(job: ScraperJob): number {
+  if (job.ignored != null) return job.ignored;
+  return job.logs_tail.filter((l) => /UNCHANGED.+skip|Ignorado \(/.test(l)).length;
+}
+
+function errorsOf(job: ScraperJob): number {
+  if (job.errors != null) return job.errors;
+  return job.logs_tail.filter((l) => / \| ERROR \| |^ERROR:/.test(l)).length;
+}
+
+function StoreColetaProgress({
   job,
   onStop,
   onResume,
@@ -97,85 +176,146 @@ function JobProgress({
 }) {
   const percent = Math.min(100, Math.max(0, job.percent));
   const tempo = duracaoEntre(job.started_at, job.running ? null : job.finished_at);
-  const detalhe = [
-    job.category ? labelCategoria(job.category) : null,
-    job.page != null ? `página ${job.page}` : null,
+  const coletados = job.collected || 0;
+  const atualizados = job.updated ?? null;
+  const puladas = ignoredOf(job);
+  const erros = errorsOf(job);
+  const planned = categoriasDaLoja(job.store, job.categories);
+  const catTotal = planned.length;
+  const catIndex = job.category
+    ? planned.indexOf(job.category)
+    : job.category_index ?? -1;
+  const catDone =
+    !job.running && job.exit_code === 0
+      ? catTotal
+      : catIndex >= 0
+        ? catIndex + 1
+        : 0;
+  const inicioMs = job.started_at ? new Date(job.started_at).getTime() : 0;
+  const elapsedMin =
+    inicioMs && !Number.isNaN(inicioMs)
+      ? Math.max(
+          0,
+          ((job.running || !job.finished_at
+            ? Date.now()
+            : new Date(job.finished_at).getTime()) -
+            inicioMs) /
+            60000
+        )
+      : 0;
+  const processados = coletados + puladas;
+  const velocidade =
+    elapsedMin >= 0.15 && processados > 0
+      ? `${(processados / elapsedMin).toFixed(1)}/min`
+      : "—";
+  const processando = [
+    job.category ? labelCategoria(job.category) : job.running ? "iniciando…" : null,
+    job.page != null ? `p.${job.page}` : null,
     job.scroll_pass != null ? `scroll ${job.scroll_pass}` : null,
-    job.collected != null ? `${num(job.collected)} coletados` : null,
   ]
     .filter(Boolean)
     .join(" · ");
+  const barMax = Math.max(processados, 1);
+  const barPct = Math.min(100, (coletados / barMax) * 100);
 
   return (
-    <div className="rounded-lg border border-gray-200 dark:border-neutral-800 p-4">
-      <div className="flex items-center justify-between gap-3">
+    <div className="rounded-xl border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-6 shadow-sm">
+      <div className="mb-4 flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
+          <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
             {STORE_LABELS[job.store] || job.store}
-            <span className="ml-2 font-normal text-gray-500 dark:text-gray-400">
-              {job.mode}
-            </span>
-            {job.categories && (
-              <span
-                className="ml-2 rounded bg-gray-100 dark:bg-neutral-900 px-1.5 py-0.5 text-xs font-normal text-gray-600 dark:text-gray-400"
-                title={job.categories.join(", ")}
-              >
-                {job.categories.length} categorias
-              </span>
-            )}
-          </p>
-          <p className="mt-0.5 truncate text-xs text-gray-500 dark:text-gray-400">
-            {job.running ? detalhe || "iniciando…" : job.message}
+          </h3>
+          <p className="text-xs text-gray-500 dark:text-gray-400">
+            {job.mode}
+            {job.running ? " · rodando" : job.message ? ` · ${job.message}` : ""}
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {job.started_at && (
-            <span
-              className="flex items-center gap-1 text-xs tabular-nums text-gray-500 dark:text-gray-400"
-              title={job.running ? "Tempo rodando" : "Duração da execução"}
-            >
-              <Clock className="h-3.5 w-3.5" />
-              {tempo}
-            </span>
-          )}
-          <span className="text-lg font-bold text-neutral-900 dark:text-white tabular-nums">
-            {percent.toFixed(0)}%
-          </span>
-          {job.running ? (
+        {job.running ? (
+          <button
+            onClick={() => onStop(job.id)}
+            disabled={busy}
+            title="Parar esta loja"
+            className="rounded-md border border-neutral-400 dark:border-neutral-600 p-1.5 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-900 disabled:opacity-50"
+          >
+            <Square className="h-3.5 w-3.5" />
+          </button>
+        ) : (
+          canResume && (
             <button
-              onClick={() => onStop(job.id)}
+              onClick={() => onResume(job)}
               disabled={busy}
-              title="Parar este processo"
-              className="rounded-md border border-neutral-400 dark:border-neutral-600 p-1.5 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-900 disabled:opacity-50"
+              title="Retomar deste checkpoint"
+              className="rounded-md border border-neutral-400 dark:border-neutral-600 p-1.5 text-neutral-900 dark:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900 disabled:opacity-50"
             >
-              <Square className="h-3.5 w-3.5" />
+              <RotateCcw className="h-3.5 w-3.5" />
             </button>
-          ) : (
-            canResume && (
-              <button
-                onClick={() => onResume(job)}
-                disabled={busy}
-                title="Retomar deste checkpoint"
-                className="rounded-md border border-neutral-400 dark:border-neutral-600 p-1.5 text-neutral-900 dark:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900 disabled:opacity-50"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-              </button>
-            )
-          )}
+          )
+        )}
+      </div>
+
+      <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
+        <ProgressRing
+          percent={percent}
+          done={catDone}
+          total={Math.max(catTotal, 1)}
+          ringId={`coleta-ring-${job.id}`}
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-sm text-gray-600 dark:text-gray-400">
+              Produtos coletados
+            </span>
+            <span className="text-lg font-bold tabular-nums text-gray-900 dark:text-white">
+              {num(coletados)}
+            </span>
+          </div>
+          <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-neutral-800">
+            <div
+              className="h-2.5 rounded-full bg-brand-500 transition-all duration-700"
+              style={{
+                width: `${Math.max(barPct, coletados > 0 ? 4 : 0)}%`,
+              }}
+            />
+          </div>
+          <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
+            {job.running ? job.message || "Rodando." : job.message}
+            {atualizados != null
+              ? ` · ${num(atualizados)} já estavam no banco e foram atualizados`
+              : ""}
+          </p>
         </div>
       </div>
-      <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-neutral-800">
-        <div
-          className={`h-2.5 rounded-full transition-all duration-700 ${
-            job.running
-              ? "bg-white"
-              : job.exit_code === 0
-                ? "bg-white"
-                : "bg-neutral-500"
-          }`}
-          style={{ width: `${Math.max(percent, job.running ? 2 : 0)}%` }}
+
+      <div className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+        <MetricCard label="Coletados" value={num(coletados)} />
+        <MetricCard
+          label="Ficha 100%"
+          value={
+            job.complete == null
+              ? "—"
+              : coletados > 0
+                ? `${num(job.complete)} (${Math.round((job.complete / Math.max(coletados, job.complete)) * 100)}%)`
+                : num(job.complete)
+          }
         />
+        <MetricCard
+          label="Atualizados"
+          value={atualizados == null ? "—" : num(atualizados)}
+        />
+        <MetricCard label="Velocidade" value={velocidade} />
+        <MetricCard label="Rodando" value={job.started_at ? tempo : "—"} />
+        <MetricCard label="Puladas" value={num(puladas)} />
+        <MetricCard label="Erros" value={num(erros)} alert={erros > 0} />
       </div>
+
+      {processando && (
+        <p className="mt-4 truncate text-sm text-gray-600 dark:text-gray-300">
+          Processando:{" "}
+          <span className="font-semibold text-gray-900 dark:text-white">
+            {processando}
+          </span>
+        </p>
+      )}
     </div>
   );
 }
@@ -184,21 +324,18 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
   const [stores, setStores] = useState<StoreOption[]>(["pichau", "terabyte"]);
   const [mode, setMode] = useState<ModeOption>("incremental");
   const [fresh, setFresh] = useState(false);
+  const [onlyComplete, setOnlyComplete] = useState(true);
   const [duasCategorias, setDuasCategorias] = useState(false);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const running = status?.running ?? false;
-  const percent = Math.min(100, Math.max(0, status?.percent ?? 0));
   const jobs = status?.jobs ?? [];
   const inventory = status?.inventory ?? {};
   const checkpoints = status?.checkpoints ?? [];
-  const { inicio, fim } = janelaDeExecucao(jobs);
-  const tempoTotal = duracaoEntre(inicio, fim);
 
   useCronometro(running);
 
-  const modeInfo = MODES.find((m) => m.value === mode);
   const hasCheckpoint = checkpoints.length > 0;
   const canResumeSelected = checkpoints.some((ck) =>
     stores.includes(ck.store as StoreOption)
@@ -233,6 +370,7 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
         mode,
         fresh: resume ? false : Boolean(opts?.fresh ?? fresh),
         resume,
+        onlyComplete,
         workersPerStore: effectiveDual ? 2 : 1,
       });
       onChanged();
@@ -253,6 +391,7 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
         mode: (job.mode as ModeOption) || mode,
         fresh: false,
         resume: true,
+        onlyComplete,
         workersPerStore: 1,
         categories: job.categories,
         suffix,
@@ -282,7 +421,7 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
     <div className="space-y-6">
       {apiOffline && (
         <div className="rounded-lg border border-neutral-400 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-900 px-4 py-3 text-sm text-neutral-800 dark:text-neutral-200">
-          API local não encontrada. Rode <code className="font-mono">local-viewer\iniciar.ps1</code>{" "}
+          API local não encontrada. Rode <code className="font-mono">iniciar.bat</code>{" "}
           (sobe o <code className="font-mono">server.py</code> na porta 8088).
         </div>
       )}
@@ -325,7 +464,6 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
         </div>
       )}
 
-      <div className="grid gap-6 xl:grid-cols-2 xl:items-start">
       <div className="rounded-xl border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-6 shadow-sm">
         <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-4">
           Execução
@@ -344,7 +482,7 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
                 disabled={running}
                 className={`rounded-lg border px-4 py-2 text-sm font-medium transition-colors disabled:opacity-50 ${
                   on
-                    ? "border-white bg-neutral-100 dark:bg-neutral-900 text-neutral-900 dark:text-white"
+                    ? "border-brand-500 bg-brand-500/15 text-white"
                     : "border-gray-200 dark:border-neutral-800 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-neutral-900"
                 }`}
               >
@@ -354,28 +492,51 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
           })}
         </div>
 
-        <label className="mt-5 block">
-          <span className="mb-1 block text-sm text-gray-600 dark:text-gray-400">
+        <div className="mt-5">
+          <span className="mb-2 block text-sm text-gray-600 dark:text-gray-400">
             Modo
           </span>
-          <select
-            value={mode}
-            disabled={running}
-            onChange={(e) => setMode(e.target.value as ModeOption)}
-            className="w-full rounded-lg border border-gray-200 dark:border-neutral-800 bg-white dark:bg-black px-3 py-2 text-sm text-gray-900 dark:text-gray-100 disabled:opacity-50"
-          >
-            {MODES.map((m) => (
-              <option key={m.value} value={m.value}>
-                {m.label}
-              </option>
+          <div className="space-y-3">
+            {MODE_GROUPS.map((group) => (
+              <div key={group}>
+                <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-gray-500">
+                  {group}
+                </p>
+                <div className="space-y-1">
+                  {MODES.filter((m) => m.group === group).map((m) => {
+                    const selected = mode === m.value;
+                    return (
+                      <button
+                        key={m.value}
+                        type="button"
+                        disabled={running}
+                        onClick={() => setMode(m.value)}
+                        className={`flex w-full items-baseline justify-between gap-4 rounded-lg border px-3 py-2 text-left transition-colors disabled:opacity-50 ${
+                          selected
+                            ? "border-brand-500 bg-brand-500/15"
+                            : "border-gray-200 dark:border-neutral-800 hover:bg-gray-50 dark:hover:bg-neutral-900"
+                        }`}
+                      >
+                        <span
+                          className={`shrink-0 text-sm font-medium ${
+                            selected
+                              ? "text-white"
+                              : "text-gray-800 dark:text-gray-100"
+                          }`}
+                        >
+                          {m.label}
+                        </span>
+                        <span className="text-xs text-gray-500 dark:text-gray-400">
+                          {m.short}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             ))}
-          </select>
-        </label>
-        {modeInfo && (
-          <p className="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
-            {modeInfo.hint}
-          </p>
-        )}
+          </div>
+        </div>
 
         <div className="mt-4 space-y-2">
           <label className="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-400">
@@ -387,6 +548,16 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
               className="h-4 w-4 rounded accent-neutral-100"
             />
             Começar do zero (ignora checkpoint)
+          </label>
+          <label className="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-400">
+            <input
+              type="checkbox"
+              checked={onlyComplete}
+              disabled={running}
+              onChange={(e) => setOnlyComplete(e.target.checked)}
+              className="h-4 w-4 rounded accent-neutral-100"
+            />
+            Enviar ao banco só produtos com ficha 100% completa
           </label>
           <label className="flex items-start gap-2 text-sm text-gray-600 dark:text-gray-400">
             <input
@@ -427,7 +598,7 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
             <button
               onClick={() => handleStop()}
               disabled={busy}
-              className="flex items-center gap-2 rounded-lg bg-white dark:bg-neutral-950 px-5 py-2.5 text-sm font-semibold text-black dark:text-white shadow-sm border border-neutral-400 dark:border-neutral-600 hover:bg-neutral-100 dark:hover:bg-neutral-900 transition-colors disabled:opacity-50"
+              className="flex items-center gap-2 rounded-full border border-neutral-600 bg-neutral-950 px-5 py-2.5 text-sm font-semibold text-white hover:border-brand-400 hover:bg-neutral-900 transition-colors disabled:opacity-50"
             >
               {busy ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -442,7 +613,7 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
                 <button
                   onClick={() => handleStart({ resume: true })}
                   disabled={busy || apiOffline || stores.length === 0}
-                  className="flex items-center gap-2 rounded-lg bg-neutral-900 dark:bg-white px-5 py-2.5 text-sm font-semibold text-white dark:text-black shadow-sm hover:bg-neutral-700 dark:hover:bg-neutral-200 transition-colors disabled:opacity-50"
+                  className="flex items-center gap-2 rounded-full bg-brand-500 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-brand-600 transition-colors disabled:opacity-50"
                 >
                   {busy ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -455,10 +626,10 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
               <button
                 onClick={() => handleStart({ fresh: canResumeSelected ? true : fresh })}
                 disabled={busy || apiOffline || stores.length === 0}
-                className={`flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold shadow-sm transition-colors disabled:opacity-50 ${
+                className={`flex items-center gap-2 px-5 py-2.5 text-sm font-semibold shadow-sm transition-colors disabled:opacity-50 ${
                   canResumeSelected
-                    ? "border border-gray-300 dark:border-neutral-700 bg-white dark:bg-black text-gray-800 dark:text-gray-100 hover:bg-gray-50 dark:hover:bg-gray-900"
-                    : "bg-neutral-900 text-white dark:bg-white dark:text-black hover:bg-neutral-700 dark:hover:bg-neutral-200"
+                    ? "rounded-full border border-neutral-600 bg-neutral-950 text-gray-100 hover:border-brand-400 hover:bg-neutral-900"
+                    : "rounded-full bg-brand-500 text-white hover:bg-brand-600"
                 }`}
               >
                 {busy ? (
@@ -475,8 +646,8 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
           {running && (
             <span className="flex items-center gap-2 text-sm text-neutral-900 dark:text-white">
               <span className="relative flex h-2.5 w-2.5">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-75" />
-                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-white" />
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-brand-400 opacity-75" />
+                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-brand-500" />
               </span>
               {jobs.filter((j) => j.running).length} processo(s) rodando
             </span>
@@ -495,64 +666,35 @@ export function ScraperPanel({ status, apiOffline, onChanged }: ScraperPanelProp
         )}
       </div>
 
-      <div className="rounded-xl border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-6 shadow-sm">
-        <div className="flex items-center justify-between mb-3">
+      {jobs.length === 0 ? (
+        <div className="rounded-xl border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-6 shadow-sm">
           <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
-            Progresso
+            Progresso da coleta
           </h3>
-          <div className="flex items-center gap-3">
-            {inicio && (
-              <span
-                className="flex items-center gap-1.5 text-sm tabular-nums text-gray-600 dark:text-gray-400"
-                title={running ? "Tempo rodando" : "Duração da última execução"}
-              >
-                <Clock className="h-4 w-4" />
-                {tempoTotal}
-              </span>
-            )}
-            <span className="text-2xl font-bold text-neutral-900 dark:text-white tabular-nums">
-              {percent.toFixed(0)}%
-            </span>
-          </div>
+          <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">
+            {status?.message || "Nenhuma loja em execução."}
+          </p>
         </div>
-        <div className="w-full bg-gray-200 dark:bg-neutral-800 rounded-full h-4 overflow-hidden">
-          <div
-            className={`h-4 rounded-full transition-all duration-700 ${
-              running
-                ? "bg-white"
-                : percent >= 100
-                  ? "bg-white"
-                  : "bg-white"
-            }`}
-            style={{ width: `${Math.max(percent, running ? 2 : 0)}%` }}
-          />
+      ) : (
+        <div className="grid gap-6 xl:grid-cols-2">
+          {jobs.map((job) => (
+            <StoreColetaProgress
+              key={job.id}
+              job={job}
+              busy={busy}
+              canResume={!running && jobHasCheckpoint(job)}
+              onStop={handleStop}
+              onResume={handleResumeJob}
+            />
+          ))}
         </div>
-        <p className="mt-3 text-sm text-gray-600 dark:text-gray-400">
-          {status?.message || "Parado"}
-        </p>
+      )}
 
-        {jobs.length > 0 && (
-          <div className="mt-4 space-y-3">
-            {jobs.map((job) => (
-              <JobProgress
-                key={job.id}
-                job={job}
-                busy={busy || running}
-                canResume={!running && jobHasCheckpoint(job)}
-                onStop={handleStop}
-                onResume={handleResumeJob}
-              />
-            ))}
-          </div>
-        )}
-
-        <p className="mt-3 text-xs text-gray-400 dark:text-gray-500">
-          {Object.keys(inventory).length > 0
-            ? "Percentual ponderado pelo inventário: categorias grandes pesam mais."
-            : "Sem inventário, cada categoria pesa igual. Rode o modo Inventário para o percentual real."}
-        </p>
-      </div>
-      </div>
+      <p className="text-xs text-gray-400 dark:text-gray-500">
+        {Object.keys(inventory).length > 0
+          ? "Percentual ponderado pelo inventário: categorias grandes pesam mais."
+          : "Sem inventário, cada categoria pesa igual."}
+      </p>
 
       <InventoryPlan inventory={inventory} />
       <ScannerCoverage inventory={inventory} />

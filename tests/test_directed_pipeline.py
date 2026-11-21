@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 from scraper.utils.analyst_queue import load_directed_queue
 from scraper.utils.helpers import _normalize_product_link
-from scraper.utils.incomplete_queue import mark_incomplete, load_incomplete_links
+from scraper.utils.incomplete_queue import load_incomplete_links, mark_incomplete
 from scraper.utils.run_stats import specs_are_complete
 
 

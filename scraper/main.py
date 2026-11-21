@@ -12,11 +12,13 @@ from typing import Optional, Set
 
 from scraper.browser import (
     BrowserManager,
+    check_listing,
     is_page_unavailable,
     open_page,
 )
 from scraper.browser.human_behavior import set_store_context
 from scraper.config.categories import CATEGORIES
+from scraper.config.recommendation_specs import ficha_recommendation_complete
 from scraper.config.settings import (
     DEFAULT_PRODUCTS_PER_CATEGORY,
     EXTRACTION_DEBUG,
@@ -71,7 +73,6 @@ from scraper.utils.supabase_client import (
 from scraper.utils.supabase_client import (
     is_configured as supabase_configured,
 )
-from scraper.runner import ci_mode
 
 
 def _resolve_product_limit(product_limit: Optional[int]) -> Optional[int]:
@@ -102,9 +103,9 @@ def _preflight() -> None:
         print(
             "\n[Erro] Playwright não instalado.\n"
             "  Rode na raiz do projeto:\n"
-            "    pip install -r scraper/requirements.txt\n"
+            "    pip install -r requirements.txt\n"
             "    playwright install chromium\n"
-            "  Ou: .\\iniciar-scraper.ps1 -Setup\n"
+            "  Ou: instalar.bat\n"
         )
         raise SystemExit(1)
 
@@ -377,7 +378,7 @@ def _incremental_decision(
 def _parse_args():
     parser = argparse.ArgumentParser(
         description="Coleta produtos Kabum, Pichau e Terabyte.",
-        epilog="Sem argumentos: menu interativo. Atalho: python -m scraper ou .\\iniciar-scraper.ps1",
+        epilog="Sem argumentos: menu interativo. Atalho: python -m scraper ou iniciar-scraper.bat",
     )
     parser.add_argument("--store", choices=["kabum", "pichau", "terabyte", "all"])
     parser.add_argument(
@@ -428,9 +429,35 @@ def _parse_args():
     parser.add_argument(
         "--only-incomplete",
         action="store_true",
-        help="Incremental: só reabre PDPs da quarentena de specs incompletas.",
+        help="Incremental: só reabre PDPs da quarentena (ficha 100%% incompleta).",
+    )
+    parser.add_argument(
+        "--only-complete",
+        action="store_true",
+        help="Só envia ao banco/API produtos com ficha 100%% completa. "
+        "Incompletos ficam no JSON local e na quarentena.",
     )
     return parser.parse_args()
+
+
+def _only_complete_for_db(items: list) -> list:
+    """Com SCRAPER_ONLY_COMPLETE=1, filtra fichas incompletas antes de enviar ao banco."""
+    if os.environ.get("SCRAPER_ONLY_COMPLETE") != "1":
+        return items
+    ok = [
+        p
+        for p in items
+        if ficha_recommendation_complete(
+            p.get("categoria"), p.get("especificacoes_padronizadas") or {}
+        )
+    ]
+    if len(ok) < len(items):
+        logging.info(
+            "Ficha incompleta: %d de %d produtos não enviados ao banco.",
+            len(items) - len(ok),
+            len(items),
+        )
+    return ok
 
 
 def _append_listing_price_update(
@@ -595,7 +622,7 @@ def _append_complete_product(
     store = normalized.get("loja") or ""
     cat = normalized.get("categoria")
     specs = normalized.get("especificacoes_padronizadas") or {}
-    if store and cat and not specs_are_complete(cat, specs):
+    if store and cat and not ficha_recommendation_complete(cat, specs):
         mark_incomplete(store, link, categoria=cat)
     elif store:
         clear_incomplete(store, link)
@@ -839,16 +866,19 @@ def _run_directed_incremental(
                 listing_only.append(item)
             else:
                 full.append(item)
+        full_db = _only_complete_for_db(full)
         if full:
             try:
-                send_products_to_api(full)
+                if full_db:
+                    send_products_to_api(full_db)
             except Exception as e:
                 stats.record_flush_error()
                 logging.error("Erro API: %s", e)
                 if stats.flush_errors >= max_flush_errors:
                     raise
             try:
-                upsert_products(full)
+                if full_db:
+                    upsert_products(full_db)
                 all_data.extend(full)
             except Exception as e:
                 stats.record_flush_error()
@@ -868,6 +898,12 @@ def _run_directed_incremental(
                     raise
         save_products(all_data, output_file)
         buffer_new = []
+        print(
+            "PROGRESSO "
+            f"novos={stats.inc_new} alterados={stats.inc_changed} "
+            f"listagem={stats.listing_patches} sem_mudanca={stats.inc_unchanged}",
+            flush=True,
+        )
 
         if sold_out_links and supabase_configured():
             pending = set(sold_out_links)
@@ -1037,7 +1073,13 @@ def run_single_store(
     if only_incomplete and mode == "incremental":
         from scraper.utils.incomplete_queue import load_incomplete_entries
 
-        entries = load_incomplete_entries(store_name)
+        entries = load_incomplete_entries(store_name, local_only=True)
+        if category_filter:
+            entries = {
+                k: v
+                for k, v in entries.items()
+                if str(v.get("categoria") or "").strip().lower() in category_filter
+            }
         if not entries:
             print(f"[heal] {store_name}: quarentena vazia.", flush=True)
             return
@@ -1212,9 +1254,11 @@ def run_single_store(
                 else:
                     full.append(item)
 
+            full_db = _only_complete_for_db(full)
             if full:
                 try:
-                    send_products_to_api(full)
+                    if full_db:
+                        send_products_to_api(full_db)
                 except Exception as e:
                     stats.record_flush_error()
                     logging.error(f"Erro ao enviar lote para API: {e}")
@@ -1224,7 +1268,8 @@ def run_single_store(
                         ) from e
 
                 try:
-                    upsert_products(full)
+                    if full_db:
+                        upsert_products(full_db)
                     all_data.extend(full)
                 except Exception as e:
                     stats.record_flush_error()
@@ -1257,6 +1302,12 @@ def run_single_store(
 
             if full or listing_only:
                 save_products(all_data, output_file)
+                print(
+                    "PROGRESSO "
+                    f"novos={stats.inc_new} alterados={stats.inc_changed} "
+                    f"listagem={stats.listing_patches} sem_mudanca={stats.inc_unchanged}",
+                    flush=True,
+                )
             buffer_new = []
 
         if sold_out_links and supabase_configured():
@@ -1361,7 +1412,7 @@ def run_single_store(
 
             open_page(listing_page, url, tag=f"{store_name}_{category_name}")
 
-            unavailable, unavail_reason = is_page_unavailable(listing_page)
+            unavailable, unavail_reason = check_listing(listing_page, url)
             if unavailable:
                 logging.error(
                     "Loja %s indisponível em %s (%s) | title=%s",
@@ -1532,12 +1583,16 @@ def run_single_store(
 
 def main():
     args = _parse_args()
+    if args.only_complete:
+        os.environ["SCRAPER_ONLY_COMPLETE"] = "1"  # herdado pelos processos filhos (--store all)
     _preflight()
     ensure_base_dirs()
 
     category_filter: Optional[Set[str]] = None
     if args.category:
-        category_filter = {x.strip() for x in args.category.split(",") if x.strip()}
+        category_filter = {
+            x.strip().lower() for x in args.category.split(",") if x.strip()
+        }
 
     if args.parallel_stores:
         if not args.mode:

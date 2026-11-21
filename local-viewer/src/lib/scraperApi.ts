@@ -18,6 +18,12 @@ export interface ScraperJob {
   page: number | null;
   scroll_pass: number | null;
   collected: number | null;
+  complete?: number | null;
+  updated?: number | null;
+  ignored?: number | null;
+  errors?: number | null;
+  category_index?: number;
+  category_total?: number;
   started_at: string | null;
   finished_at: string | null;
   exit_code: number | null;
@@ -241,6 +247,7 @@ export function startScraper(opts: {
   mode: ModeOption;
   fresh: boolean;
   resume?: boolean;
+  onlyComplete?: boolean;
   workersPerStore?: number;
   categories?: string[] | null;
   suffix?: string;

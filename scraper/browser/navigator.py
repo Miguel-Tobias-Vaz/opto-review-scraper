@@ -11,6 +11,7 @@ from scraper.config.settings import (
     BLOCK_COOLDOWN_MAX,
     BLOCK_COOLDOWN_MIN,
     CF_WAIT_SECONDS,
+    HEADLESS,
     PAGE_TIMEOUT,
     SETTLE_TIMEOUT,
 )
@@ -106,8 +107,36 @@ def is_page_unavailable(page) -> tuple[bool, str]:
     return False, ""
 
 
+def check_listing(page, url: str) -> tuple[bool, str]:
+    """
+    is_page_unavailable + vitrine que redirecionou para outro caminho.
+    URL de categoria desatualizada costuma cair na home e coletar produtos aleatórios.
+    """
+    unavailable, reason = is_page_unavailable(page)
+    if unavailable:
+        return unavailable, reason
+    try:
+        from urllib.parse import urlparse
+
+        want = urlparse(url).path.rstrip("/").lower()
+        got = urlparse(page.url).path.rstrip("/").lower()
+    except Exception:
+        return False, ""
+    if want and got != want:
+        logging.error(
+            "URL de categoria desatualizada: %s redirecionou para %s — categoria pulada.",
+            url,
+            page.url,
+        )
+        return True, "url_desatualizada"
+    return False, ""
+
+
 def _cf_wait_seconds() -> int:
-    return CF_WAIT_SECONDS if _is_ci() else 45
+    if _is_ci() or HEADLESS:
+        return CF_WAIT_SECONDS if _is_ci() else 45
+    # Navegador visível: dá tempo de uma pessoa resolver a verificação.
+    return int(os.environ.get("SCRAPER_HUMAN_CHECK_SECONDS", "300"))
 
 
 def _wait_access_granted(page, tag: str, max_seconds: int | None = None) -> bool:
@@ -115,6 +144,17 @@ def _wait_access_granted(page, tag: str, max_seconds: int | None = None) -> bool
     if not _looks_blocked(page):
         return True
     wait = max_seconds if max_seconds is not None else _cf_wait_seconds()
+    if not (_is_ci() or HEADLESS):
+        try:
+            page.bring_to_front()
+        except Exception:
+            pass
+        # server.py procura esta frase para mostrar o aviso no painel.
+        logging.warning(
+            "VERIFICACAO HUMANA: clique em 'Confirme que e humano' na janela do navegador (%s, ate %ss).",
+            tag,
+            wait,
+        )
     logging.warning("Desafio Cloudflare/bloqueio detectado (%s). Aguardando liberação (%ss)...", tag, wait)
     deadline = time.time() + wait
     while time.time() < deadline:

@@ -6,12 +6,12 @@ from typing import Optional
 from urllib.parse import unquote, urljoin, urlparse
 
 from scraper.browser.navigator import _dump_debug, is_page_unavailable
-from scraper.extractors.product_record import is_valid_product_link
 from scraper.extractors.product_details import (
     _looks_like_installment_pair,
     _parse_pichau_price_box,
 )
-from scraper.utils.helpers import clean_price, normalize_name, is_error_page_name
+from scraper.extractors.product_record import is_valid_product_link
+from scraper.utils.helpers import clean_price, is_error_page_name, normalize_name
 from scraper.utils.normalizer import _strip_parcelamento_do_texto
 
 # Variações comuns em listagens (Terabyte/Kabum)
@@ -698,9 +698,7 @@ def _extract_prices_by_store(container, store_module):
                     ):
                         continue
                     txt = _safe_text(current_el) or ""
-                    if store_name == "pichau" and re.search(r"\d+\s*x\s*de", txt, re.I):
-                        continue
-                    preco = clean_price(txt)
+                    preco = clean_price(_strip_parcelamento_do_texto(txt))
                     if preco is not None:
                         break
                 if preco is not None:
@@ -720,7 +718,7 @@ def _extract_prices_by_store(container, store_module):
             for sel in [s.strip() for s in list_sel.split(",") if s.strip()]:
                 el = container.query_selector(sel)
                 if el:
-                    p = clean_price(_safe_text(el))
+                    p = clean_price(_strip_parcelamento_do_texto(_safe_text(el) or ""))
                     if p is not None:
                         preco = p
                         break
@@ -739,7 +737,7 @@ def _extract_prices_by_store(container, store_module):
         if price_sel:
             el = container.query_selector(price_sel)
             if el:
-                preco = clean_price(_safe_text(el))
+                preco = clean_price(_strip_parcelamento_do_texto(_safe_text(el) or ""))
         if old_sel:
             el = container.query_selector(old_sel)
             if el:

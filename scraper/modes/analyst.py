@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional, Set
 
-from scraper.browser import BrowserManager, is_page_unavailable, next_page, open_page, scroll_page
+from scraper.browser import BrowserManager, check_listing, next_page, open_page, scroll_page
 from scraper.config.categories import CATEGORIES, CATEGORY_DISPLAY_NAMES
 from scraper.config.settings import (
     DATA_DIR,
@@ -30,7 +30,7 @@ from scraper.extractors.product_list import extract_product_cards
 from scraper.stores import kabum, pichau, terabyte
 from scraper.utils.checkpoint import clear_checkpoint, save_checkpoint
 from scraper.utils.helpers import _normalize_product_link
-from scraper.utils.listing_hash import listing_hash_from_card, listing_hash_match
+from scraper.utils.listing_hash import listing_hash_match
 from scraper.utils.logger import setup_logger
 from scraper.utils.supabase_client import fetch_listing_catalog, is_configured
 
@@ -267,7 +267,7 @@ def run_analyst(
             progress(1)
             open_page(page, url, tag=f"{store_name}_{category_name}_analyst")
 
-            unavailable, reason = is_page_unavailable(page)
+            unavailable, reason = check_listing(page, url)
             if unavailable:
                 cat_entry["status"] = "broken"
                 cat_entry["erro"] = reason

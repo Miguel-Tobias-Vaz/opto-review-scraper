@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { Moon, Sun, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { Sidebar, type PageId } from "./components/layout/Sidebar";
+import { DbStatusButton } from "./components/layout/DbStatusButton";
 import { StatsCards } from "./components/dashboard/StatsCards";
+import { FichaCoverage } from "./components/dashboard/FichaCoverage";
+import { FichaVerify } from "./components/dashboard/FichaVerify";
 import {
   RecentActivity,
   CategoryBars,
@@ -23,6 +26,10 @@ const PAGE_TITLES: Record<PageId, { title: string; subtitle: string }> = {
     title: "Produtos",
     subtitle: "Listagem completa com filtros e specs",
   },
+  verificar: {
+    title: "Verificar",
+    subtitle: "Exceções da ficha, separadas por problema parecido",
+  },
   scraper: {
     title: "Scraper",
     subtitle: "Inicie, pare e acompanhe a coleta",
@@ -35,19 +42,15 @@ const PAGE_TITLES: Record<PageId, { title: string; subtitle: string }> = {
 
 export default function App() {
   const [page, setPage] = useState<PageId>("dashboard");
-  const [isDark, setIsDark] = useState(true);
   const [rows, setRows] = useState<Produto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [dataWarning, setDataWarning] = useState<string | null>(null);
   const [selected, setSelected] = useState<Produto | null>(null);
   const [filterMultiStore, setFilterMultiStore] = useState(false);
+  const [verifyCategory, setVerifyCategory] = useState<string | null>(null);
   const [scraperStatus, setScraperStatus] = useState<ScraperStatus | null>(null);
   const [apiOffline, setApiOffline] = useState(false);
-
-  useEffect(() => {
-    document.documentElement.classList.toggle("dark", isDark);
-  }, [isDark]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -88,6 +91,12 @@ export default function App() {
     setWasRunning(running);
   }, [scraperStatus?.running, wasRunning, loadData]);
 
+  function openVerify(categoria?: string) {
+    setVerifyCategory(categoria || null);
+    setSelected(null);
+    setPage("verificar");
+  }
+
   function openMultiStoreProducts(row?: Produto | null) {
     setFilterMultiStore(true);
     setSelected(row ?? null);
@@ -97,41 +106,36 @@ export default function App() {
   const { title, subtitle } = PAGE_TITLES[page];
 
   return (
-    <div className={`flex min-h-screen w-full ${isDark ? "dark" : ""}`}>
-      <div className="flex w-full bg-gray-50 dark:bg-black text-gray-900 dark:text-gray-100">
+    <div className="app-canvas flex min-h-screen w-full">
+      <div className="flex w-full text-gray-100">
         <Sidebar
           page={page}
           onNavigate={(p) => {
             setPage(p);
             setSelected(null);
             if (p !== "produtos") setFilterMultiStore(false);
+            if (p === "verificar") setVerifyCategory(null);
           }}
           scraperRunning={scraperStatus?.running ?? false}
         />
 
-        <div className="flex-1 bg-gray-50 dark:bg-black p-6 overflow-auto min-w-0">
+        <div className="flex-1 p-6 overflow-auto min-w-0">
           <div className="flex items-center justify-between mb-8">
             <div>
-              <h1 className="text-3xl font-bold text-gray-900 dark:text-gray-100">
+              <h1 className="text-3xl font-semibold tracking-tight text-white">
                 {title}
               </h1>
-              <p className="text-gray-600 dark:text-gray-400 mt-1">{subtitle}</p>
+              <p className="text-gray-400 mt-1">{subtitle}</p>
             </div>
             <div className="flex items-center gap-3">
+              <DbStatusButton />
               <button
                 onClick={loadData}
                 disabled={loading}
                 title="Recarregar produtos do Supabase"
-                className="flex h-10 w-10 items-center justify-center rounded-lg border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-neutral-900 hover:text-gray-900 dark:hover:text-gray-100 transition-colors disabled:opacity-50"
+                className="flex h-10 w-10 items-center justify-center rounded-full border border-neutral-700 bg-neutral-950 text-gray-300 hover:border-brand-500 hover:text-white transition-colors disabled:opacity-50"
               >
                 <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-              </button>
-              <button
-                onClick={() => setIsDark(!isDark)}
-                title="Alternar tema"
-                className="flex h-10 w-10 items-center justify-center rounded-lg border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-neutral-900 hover:text-gray-900 dark:hover:text-gray-100 transition-colors"
-              >
-                {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </button>
             </div>
           </div>
@@ -148,6 +152,9 @@ export default function App() {
                 plan={scraperStatus?.inventory}
                 onMultiStoreClick={() => openMultiStoreProducts()}
               />
+              <div className="mb-8">
+                <FichaCoverage rows={rows} onVerify={openVerify} />
+              </div>
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
                 <div className="lg:col-span-2 space-y-8">
                   <MultiStoreMatches
@@ -170,6 +177,10 @@ export default function App() {
             </>
           )}
 
+          {page === "verificar" && (
+            <FichaVerify rows={rows} initialCategory={verifyCategory} />
+          )}
+
           {page === "produtos" && (
             <ProductsTable
               rows={rows}
@@ -185,11 +196,14 @@ export default function App() {
           )}
 
           {page === "scraper" && (
-            <ScraperPanel
-              status={scraperStatus}
-              apiOffline={apiOffline}
-              onChanged={refreshStatus}
-            />
+            <div className="space-y-8">
+              <FichaCoverage rows={rows} compact onVerify={openVerify} />
+              <ScraperPanel
+                status={scraperStatus}
+                apiOffline={apiOffline}
+                onChanged={refreshStatus}
+              />
+            </div>
           )}
 
           {page === "logs" && <LogsPage />}

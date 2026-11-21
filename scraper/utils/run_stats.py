@@ -7,6 +7,8 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Dict, List, Optional
 
+from scraper.config.recommendation_specs import ficha_recommendation_complete
+
 # Por categoria: cada grupo exige pelo menos uma chave preenchida (OR).
 SPECS_COMPLETENESS_RULES: Dict[str, List[List[str]]] = {
     "mouse": [["dpi", "sensor"]],
@@ -59,6 +61,7 @@ class RunStats:
         self.completeness_retries = 0
         self.empty_specs = 0
         self.incomplete_specs = 0
+        self.complete_specs = 0
         self.inc_unchanged = 0
         self.inc_new = 0
         self.inc_changed = 0
@@ -74,11 +77,17 @@ class RunStats:
         cat = normalized.get("categoria") or "?"
         self.by_category[cat] += 1
         specs = normalized.get("especificacoes_padronizadas") or {}
+        # Mesma regra do filtro --only-complete (_only_complete_for_db).
+        complete = ficha_recommendation_complete(normalized.get("categoria"), specs)
+        if complete:
+            self.complete_specs += 1
         if not specs:
             self.empty_specs += 1
-        elif not specs_are_complete(cat, specs):
+        elif not complete:
             self.incomplete_specs += 1
             self.incomplete_by_category[cat] += 1
+        # Lido pelo dashboard (server.py) para o card "Ficha 100%" ao vivo.
+        print(f"FICHA_OK completos={self.complete_specs}", flush=True)
 
     def record_skip(self) -> None:
         self.skipped += 1

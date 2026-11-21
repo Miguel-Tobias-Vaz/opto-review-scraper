@@ -154,6 +154,8 @@ def merge_detail_into_base_record(base: Dict[str, Any], details: Optional[Dict[s
     esp = details.get("especificacoes")
     if isinstance(esp, dict) and esp:
         base["especificacoes"] = esp
+    if details.get("descricao"):
+        base["descricao"] = details["descricao"]  # só para inferência; não vai ao payload
 
 
 def has_minimal_product_fields(record: Dict[str, Any]) -> bool:

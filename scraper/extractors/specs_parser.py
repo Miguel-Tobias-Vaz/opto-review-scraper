@@ -1,4 +1,5 @@
 import logging
+import re
 import time
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
@@ -159,7 +160,7 @@ def _parse_text_colon_specs(page, root=None):
             if "http" in line.lower():
                 continue
             k, v = line.split(":", 1)
-            k = k.strip()
+            k = k.strip().lstrip("-•*– ").strip()  # "- Marca: X" (lista na descrição)
             v = v.strip()
             if not k or not v:
                 continue
@@ -218,6 +219,9 @@ def _parse_tecnicas_block_text(text: str) -> dict:
                     j += 1
                     continue
                 if _is_label_only_line(nxt):
+                    break
+                # "Peso: 75g" na linha seguinte é outro campo, não continuação do valor.
+                if val_lines and re.match(r"^[^:]{1,40}:\s*\S", nxt) and "http" not in nxt.lower():
                     break
                 val_lines.append(nxt)
                 j += 1
@@ -283,7 +287,8 @@ def _parse_kabum_technical_section(page):
     blocos <strong> + <p>, e [data-testid='InfoPeso'] para peso bruto.
     """
     specs = {}
-    root = page.query_selector('[data-testid="technicalInfoSection"]')
+    # Kabum trocou data-testid por id (nov/2026); aceita os dois.
+    root = page.query_selector('[data-testid="technicalInfoSection"], #technicalInfoSection')
     if not root:
         return specs
 
@@ -300,6 +305,7 @@ def _parse_kabum_technical_section(page):
                         main_block = div
                         break
 
+        main_block = main_block or root  # estrutura interna mudou: lê a seção inteira
         if main_block:
             specs.update(_parse_text_colon_specs(page, root=main_block))
             specs.update(_parse_kabum_strong_paragraph_specs(main_block))

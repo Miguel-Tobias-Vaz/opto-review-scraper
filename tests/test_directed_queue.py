@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+from scraper.config.recommendation_specs import ficha_recommendation_complete
 from scraper.utils.analyst_queue import load_directed_queue
 from scraper.utils.helpers import _normalize_product_link
 from scraper.utils.run_stats import RunStats, specs_are_complete
@@ -60,6 +61,10 @@ def test_specs_completeness_gpu():
     assert not specs_are_complete("placa_de_video", {})
     assert not specs_are_complete("placa_de_video", {"marca": "X"})
     assert specs_are_complete("placa_de_video", {"vram_gb": 8})
+    assert not ficha_recommendation_complete("placa_de_video", {"vram_gb": 8})
+    assert ficha_recommendation_complete(
+        "placa_de_video", {"marca": "X", "modelo": "Y", "vram_gb": 8}
+    )
 
 
 def test_run_stats_metrics_percentages():

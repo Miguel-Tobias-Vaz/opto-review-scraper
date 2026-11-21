@@ -100,7 +100,7 @@ export function CategoryBars({ rows }: { rows: Produto[] }) {
               </div>
               <div className="w-full bg-gray-200 dark:bg-neutral-800 rounded-full h-2">
                 <div
-                  className="bg-neutral-900 dark:bg-white h-2 rounded-full transition-all"
+                  className="bg-brand-500 h-2 rounded-full transition-all"
                   style={{ width: `${Math.max(pct, 2)}%` }}
                 />
               </div>

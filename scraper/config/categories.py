@@ -52,7 +52,7 @@ CATEGORIES = {
         "teclado": "https://www.kabum.com.br/perifericos/teclado-gamer",
         "fone_de_ouvido": "https://www.kabum.com.br/perifericos/headset-gamer",
         "mouse": "https://www.kabum.com.br/perifericos/-mouse-gamer",
-        "microfone": "https://www.kabum.com.br/perifericos/microfone",
+        "microfone": "https://www.kabum.com.br/perifericos/streamer/microfone-streamer",
         "controle": "https://www.kabum.com.br/gamer/acessorios-gamer/joystick",
         "monitores": "https://www.kabum.com.br/computadores/monitores",
 
@@ -61,8 +61,8 @@ CATEGORIES = {
         "placa_mae": "https://www.kabum.com.br/hardware/placas-mae",
         "memorias": "https://www.kabum.com.br/hardware/memoria-ram",
         "placa_de_video": "https://www.kabum.com.br/hardware/placa-de-video-vga",
-        "ssd": "https://www.kabum.com.br/hardware/ssd-2-5",
-        "ssd_m2": "https://www.kabum.com.br/hardware/ssd-m-2",
+        "ssd": "https://www.kabum.com.br/hardware/ssd-2-5/ssd-sata",  # pai mistura externos e M.2
+        "ssd_m2": "https://www.kabum.com.br/hardware/ssd-2-5/ssd-pcie-nvme",  # /m-2 redireciona p/ só M.2 SATA (nov/2026)
         "fonte": "https://www.kabum.com.br/hardware/fontes",
         "cooler": "https://www.kabum.com.br/hardware/coolers/air-cooler",
         "fans": "https://www.kabum.com.br/hardware/coolers/fan",
@@ -86,8 +86,8 @@ CATEGORIES = {
         "placa_de_video": "https://www.terabyteshop.com.br/hardware/placas-de-video",
         "placa_mae": "https://www.terabyteshop.com.br/hardware/placas-mae",
         "memorias": "https://www.terabyteshop.com.br/hardware/memorias",
-        "ssd": "https://www.terabyteshop.com.br/hardware/ssd",
-        "armazenamento": "https://www.terabyteshop.com.br/hardware/hard-disk",
+        "ssd": "https://www.terabyteshop.com.br/hardware/hard-disk/ssd",  # /hardware/ssd redireciona p/ home (nov/2026)
+        "armazenamento": "https://www.terabyteshop.com.br/hardware/hard-disk/hd-sata-iii",  # pai repete os SSDs
         "fonte": "https://www.terabyteshop.com.br/fontes",
         "cooler": "https://www.terabyteshop.com.br/refrigeracao/air-cooler",
         "fans": "https://www.terabyteshop.com.br/refrigeracao/ventoinhas-fans",

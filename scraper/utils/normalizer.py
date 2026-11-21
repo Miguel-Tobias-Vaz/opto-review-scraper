@@ -8,6 +8,7 @@ from scraper.utils.helpers import is_error_page_name
 from scraper.utils.product_group import compute_grupo_produto
 from scraper.utils.spec_inference import (
     apply_title_precedence,
+    fill_specs_from_description,
     merge_specs_from_product_title,
 )
 from scraper.utils.spec_value_normalize import canonicalize_recommendation_specs
@@ -72,6 +73,32 @@ BRANDS = [
     "pcyes",
     "ninja",
     "office",
+    # Medidas nos produtos sem marca (nov/2026)
+    "sandisk",
+    "keepdata",
+    "c3tech",
+    "patriot",
+    "lexar",
+    "aula",
+    "akko",
+    "ajazz",
+    "mchose",
+    "wooting",
+    "macrovip",
+    "oex",
+    "superframe",
+    "evus",
+    "trust",
+    "hayom",
+    "vinik",
+    "hp",
+    "fallen",
+    "fifine",
+    "gamdias",
+    "clanm",
+    "brx",
+    "montech",
+    "kalkan",
 ]
 
 # Sufixos que não são modelo de produto (evita "Ddr4", "Matx", etc.)
@@ -103,6 +130,12 @@ _JUNK_MODEL_TOKENS = frozenset(
 )
 
 _BRAND_DISPLAY_OVERRIDES = {
+    "hp": "HP",
+    "oex": "OEX",
+    "brx": "BRX",
+    "c3tech": "C3Tech",
+    "sandisk": "SanDisk",
+    "keepdata": "KeepData",
     "amd": "AMD",
     "intel": "Intel",
     "msi": "MSI",
@@ -150,21 +183,84 @@ SPEC_ALIASES = {
     "ean": ["ean", "código ean", "codigo ean", "código de barras"],
     "part_number": ["part number", "part_number", "pn", "sku fabricante", "cód", "codigo", "código"],
     "dpi": ["dpi", "- dpi"],
-    "polling_rate": ["polling rate", "polling", "taxa de polling", "- polling rate"],
-    "peso": ["peso", "peso do produto", "- peso"],
+    "polling_rate": [
+        "polling rate",
+        "polling",
+        "taxa de polling",
+        "- polling rate",
+        "taxa de relatório",
+        "taxa de relatorio",
+        "taxa de report",
+        "report rate",
+        "polling frequency",
+        "taxa de transmissão usb",
+        "taxa de transmissao usb",
+        "frequência de polling",
+        "frequencia de polling",
+    ],
+    "peso": [
+        "peso",
+        "peso do produto",
+        "- peso",
+        "peso do mouse",
+        "peso do headset",
+        "peso do fone",
+        "peso do equipamento",
+        "peso do dispositivo",
+        "muito leve",  # Terabyte rotula o peso assim em alguns mouses
+        "ultraleve",
+        "ultra leve",
+        "super leve",
+        "peso líquido",
+        "peso liquido",
+        "peso sem cabo",
+        "peso (sem cabo)",
+        "peso aproximado",
+        "weight",
+        "net weight",
+    ],
     "cor": ["cor", "- cor"],
     "conectividade": ["conectividade", "conexao", "conexão", "- conectividade"],
     "iluminacao": ["iluminação", "iluminacao", "rgb", "- iluminação", "- iluminacao"],
     "botoes": ["botões programáveis", "botoes programaveis", "botões", "botoes", "- botões", "- botoes", "- botões programáveis"],
     "wireless": ["wireless", "sem fio", "bluetooth"],
     "sensor": ["sensor", "- sensor"],
-    "switch": ["switch", "switches", "switches principais"],
+    "switch": [
+        "switch",
+        "switches",
+        "switches principais",
+        "tipo de switch",
+        "switch type",
+        "tipo de tecla",
+    ],
     "software": ["software", "- software"],
     "material": ["material", "materiais", "- materiais"],
     "comprimento_cabo": ["comprimento do cabo", "- comprimento do cabo"],
     "tipo_cabo": ["tipo de cabo", "- tipo de cabo"],
-    "bateria": ["bateria", "capacidade da bateria"],
-    "formato": ["formato", "shape", "- shape"],
+    "bateria": [
+        "bateria",
+        "capacidade da bateria",
+        "autonomia",
+        "duração da bateria",
+        "duracao da bateria",
+        "tempo de bateria",
+        "battery life",
+        "battery capacity",
+    ],
+    "formato": [
+        "formato",
+        "shape",
+        "- shape",
+        "form factor",
+        "padrão atx",
+        "padrao atx",
+        "padrão sfx",
+        "padrao sfx",
+        "formato atx",
+        "formato sfx",
+        "layout",
+        "tamanho do teclado",
+    ],
     "design": ["design", "- design"],
     "dimensoes": ["dimensões", "dimensoes", "dimensões aproximadas do produto"],
     # Monitores (recomendação / comparador)
@@ -211,11 +307,29 @@ SPEC_ALIASES = {
         "frequência da memória",
         "ddr4-3200",
     ],
-    "velocidade_leitura": ["leitura", "velocidade de leitura", "leitura sequencial"],
+    "velocidade_leitura": [
+        "leitura",
+        "velocidade de leitura",
+        "leitura sequencial",
+        "leitura seq",
+        "sequential read",
+        "read speed",
+        "seq read",
+    ],
     "velocidade_gravacao": ["gravação", "gravacao", "velocidade de gravação", "gravação sequencial"],
     # Fonte
     "potencia_w": ["potência", "potencia", "potência nominal", "watts", "w"],
-    "certificacao": ["certificação", "certificacao", "80 plus", "eficiência", "eficiencia"],
+    "certificacao": [
+        "certificação",
+        "certificacao",
+        "80 plus",
+        "eficiência",
+        "eficiencia",
+        "certificação 80 plus",
+        "certificacao 80 plus",
+        "cybenetics",
+        "80plus",
+    ],
 }
 
 
@@ -693,34 +807,22 @@ def extract_money_values(text: str):
     return values
 
 
+# Qualquer parcela, não um "8x" avulso: 2x, 10x, 12x, 21x, 36x...
+# "Nx de R$ 10,00", "Nx R$ 10,00", "N× de R$ 10,00" ou "N vezes de R$ 10,00".
+PARCELA_RE = re.compile(
+    r"\d{1,2}\s*(?:x|×|vezes)\s*(?:de\s*)?R\$\s*[\d\.]+,\d{2}",
+    re.IGNORECASE,
+)
+
+
 def _strip_parcelamento_do_texto(text: str) -> str:
     """
-    Remove trechos de parcelamento (ex.: '4x de R$ 27,93', 'em até 4x de R$ ...').
-    Sem isso, extract_money_values + min() pegam o valor da parcela em vez do PIX à vista (Kabum).
+    Tira do texto o valor da parcela. Sem isso, o menor R$ do card vira o preço do produto.
     """
     if not text:
         return ""
-    t = str(text)
-    # Ordem: frases longas primeiro
-    t = re.sub(
-        r"em\s+at[eé]\s*\d+\s*x\s*de\s*R\$\s*[\d\.]+,\d{2}",
-        "",
-        t,
-        flags=re.IGNORECASE,
-    )
-    t = re.sub(
-        r"ou\s+\d+\s*x\s*de\s*R\$\s*[\d\.]+,\d{2}",
-        "",
-        t,
-        flags=re.IGNORECASE,
-    )
-    t = re.sub(
-        r"\d+\s*x\s*de\s*R\$\s*[\d\.]+,\d{2}",
-        "",
-        t,
-        flags=re.IGNORECASE,
-    )
-    return t
+    t = str(text).replace("\xa0", " ")
+    return PARCELA_RE.sub(" ", t)
 
 
 def _strip_unicode_junk_chars(text: str) -> str:
@@ -830,12 +932,11 @@ def clean_product_name(name: str):
     cleaned = re.sub(r"frete\s+gratis\*?\s*", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"restam\s+\d+\s+unid\.?", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"à vista no pix.*", "", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"ou até\s+\d+x\s+de\s+r\$\s*[\d\.,]+.*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = _strip_parcelamento_do_texto(cleaned)
     cleaned = re.sub(r"-\d+%.*", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\b(carrinho\s+\d+\s+produto[s]?)\b", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"(?i)\s*desconto:\s*[-]?\d+%\s*", " ", cleaned)
     cleaned = re.sub(r"(?i)\s*validade\s+de\s+oferta\s*:.*", "", cleaned)
-    cleaned = re.sub(r"(?i)\s*no\s+pix\s+ou\s+\d+x\s+de\s+r\$.*", "", cleaned)
 
     cleaned = _strip_leading_commercial_prefixes(cleaned)
 
@@ -1023,6 +1124,16 @@ def _is_trash_key(key: str):
     return False
 
 
+_PLACEHOLDER_VALUES = frozenset(
+    {
+        "não especificado", "nao especificado", "não especificada", "nao especificada",
+        "não informado", "nao informado", "não informada", "nao informada",
+        "não se aplica", "nao se aplica", "sem informação", "sem informacao",
+        "indefinido", "n/a", "n/d", "na", "nd", "-", "--", "?",
+    }
+)
+
+
 def _is_trash_value(value):
     if value is None:
         return True
@@ -1030,6 +1141,10 @@ def _is_trash_value(value):
     v = _normalize_spaces(str(value).lower())
 
     if not v:
+        return True
+
+    # Placeholder da loja não é dado (senão a ficha "fica 100%" com marca "Não especificado").
+    if v.strip(" .") in _PLACEHOLDER_VALUES:
         return True
 
     if " por:" in v and "r$" in v:
@@ -1056,11 +1171,28 @@ def _map_alias(key: str):
         return None
 
     normalized = _normalize_key(key)
+    if not normalized:
+        return None
+
+    # Peso de embalagem não é peso do produto (Kabum InfoPeso).
+    if re.search(r"embalagem|bruto com|peso da caixa|peso do pacote", normalized):
+        return normalized
 
     for std_key, aliases in SPEC_ALIASES.items():
         alias_set = [_normalize_key(a) for a in aliases]
         if normalized == _normalize_key(std_key) or normalized in alias_set:
             return std_key
+
+    # Frase longa da loja contendo um alias (ex.: "peso do mouse sem cabo")
+    candidates = []
+    for std_key, aliases in SPEC_ALIASES.items():
+        for alias in aliases:
+            an = _normalize_key(alias)
+            if an and len(an) >= 8 and an in normalized:
+                candidates.append((len(an), std_key))
+    if candidates:
+        candidates.sort(reverse=True)
+        return candidates[0][1]
 
     return normalized
 
@@ -1068,6 +1200,10 @@ def _map_alias(key: str):
 def _normalize_spec_value(key: str, value):
     if value is None:
         return None
+
+    if key in ("marca", "modelo"):
+        # Marca/modelo são uma linha; o resto é texto vizinho que grudou no valor.
+        value = next((ln for ln in str(value).splitlines() if ln.strip()), "")
 
     raw = _normalize_spaces(str(value))
 
@@ -1410,6 +1546,166 @@ def _resolve_product_name_for_inference(item: dict) -> Optional[str]:
     return _name_from_product_link(item.get("link"))
 
 
+def _formato_teclado_util(value) -> bool:
+    """Valor já canônico: 60%, TKL, Full-size, Compacto ou “85 teclas”."""
+    if _empty_spec_value(value):
+        return False
+    text = str(value).strip()
+    if re.fullmatch(r"\d{2}%", text):
+        return True
+    if text in {"TKL", "Full-size", "Compacto"}:
+        return True
+    counted = re.fullmatch(r"(\d{2,3}) teclas", text)
+    if counted and _formato_from_key_count(int(counted.group(1))) == text:
+        return True
+    return False
+
+
+def _formato_from_key_count(n: int) -> Optional[str]:
+    if 60 <= n <= 64:
+        return "60%"
+    if 65 <= n <= 71:
+        return "65%"
+    if 72 <= n <= 84:
+        return "75%"
+    if 85 <= n <= 86:
+        return f"{n} teclas"
+    if 87 <= n <= 89:
+        return "TKL"
+    if 90 <= n <= 99:
+        return "96%"
+    if 100 <= n <= 130:
+        return "Full-size"
+    return None
+
+
+def _formato_teclado_from_text(text: str) -> Optional[str]:
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    lowered = raw.lower()
+    noisy = re.search(
+        r"atalho|fun[cç][aã]o|anti-?ghost|multimedia|multim[ií]dia|pix|desconto",
+        lowered,
+    )
+    percent = re.search(r"\b(\d{2})\s*%", lowered)
+    if percent and not noisy:
+        return f"{percent.group(1)}%"
+    if re.search(r"\btkl\b|tenkeyless", lowered):
+        return "TKL"
+    if re.search(r"full[\s-]?size|\bfull\b|tamanho completo", lowered):
+        return "Full-size"
+    if re.search(r"\bcompacto\b|\bcompact\b", lowered) and not noisy:
+        return "Compacto"
+    if noisy or re.search(r"ergon", lowered):
+        return None
+    if re.search(r"\b(ansi|abnt2?|iso)\b", lowered) and not re.search(
+        r"\d{2,3}\s*teclas", lowered
+    ):
+        return None
+    count = re.search(r"\b(\d{2,3})\s*teclas\b", lowered)
+    if count:
+        return _formato_from_key_count(int(count.group(1)))
+    return None
+
+
+def _polling_hz_from_text(text: str) -> Optional[int]:
+    compact = re.sub(r"\s+", "", str(text or "").lower())
+    if "khz" in compact or "20hz" in compact:
+        return None
+    found = [
+        int(n)
+        for n in re.findall(r"(\d{2,5})\s*hz", str(text or ""), flags=re.I)
+    ]
+    found = [n for n in found if 125 <= n <= 8000]
+    if found:
+        return max(found)
+    bare = re.search(r"\b(\d{3,4})\b", str(text or ""))
+    if bare:
+        n = int(bare.group(1))
+        if 125 <= n <= 8000:
+            return n
+    return None
+
+
+def _promote_store_labels(categoria: str, raw: dict, specs: dict) -> dict:
+    """
+    Rótulos da ficha da loja que o alias genérico não leva ao campo da comparação.
+    Mouse: taxa de atualização / pooling rate → polling.
+    Teclado, mouse e headset: interface → conectividade.
+    Teclado: layout / número de teclas → formato. ANSI e teclas de atalho ficam de fora.
+    """
+    out = dict(specs or {})
+    if not isinstance(raw, dict):
+        return out
+
+    if categoria == "mouse" and _empty_spec_value(out.get("polling_rate")):
+        hz = None
+        for key, value in raw.items():
+            label = _normalize_key(key) or ""
+            if not re.search(
+                r"polling|pooling|taxa de atualiza|taxa de relat|report rate",
+                label,
+            ):
+                continue
+            hz = _polling_hz_from_text(str(value or ""))
+            if hz is not None:
+                break
+        if hz is None and out.get("taxa_atualizacao"):
+            hz = _polling_hz_from_text(str(out.get("taxa_atualizacao")))
+        if hz is not None:
+            out["polling_rate"] = hz
+    if categoria == "mouse":
+        out.pop("taxa_atualizacao", None)
+
+    if categoria in ("teclado", "mouse", "fone_de_ouvido") and _empty_spec_value(
+        out.get("conectividade")
+    ):
+        from scraper.utils.spec_inference import _infer_conectividade
+
+        for key, value in raw.items():
+            label = _normalize_key(key) or ""
+            if label not in {"interface", "tipo de conexao", "tipo de conexão"} and not label.startswith(
+                "interface "
+            ):
+                continue
+            text = str(value or "")
+            if re.search(r"pci|hdmi|displayport|sata|nvme", text, re.I):
+                continue
+            conn = _infer_conectividade(text)
+            if conn:
+                out["conectividade"] = conn
+                break
+
+    if categoria == "teclado":
+        fmt = None
+        for key, value in raw.items():
+            label = _normalize_key(key) or ""
+            if re.search(r"atalho|fun[cç]|ghost|multimedia|multim", label):
+                continue
+            if not re.search(
+                r"formato|layout|tamanho|numero de teclas|número de teclas|quantidade de teclas|teclado num",
+                label,
+            ):
+                continue
+            text = str(value or "")
+            if re.search(r"teclado num", label) and re.search(r"\bsim\b", text, re.I):
+                fmt = "Full-size"
+                break
+            parsed = _formato_teclado_from_text(text)
+            if parsed:
+                fmt = parsed
+                break
+        if fmt and not _formato_teclado_util(out.get("formato")):
+            out["formato"] = fmt
+        elif not _formato_teclado_util(out.get("formato")) and not _empty_spec_value(
+            out.get("formato")
+        ):
+            out.pop("formato", None)
+
+    return out
+
+
 def _promote_wireless_to_conectividade(specs: dict) -> dict:
     """Wireless boolean vira conectividade legível antes do filtro de recomendação."""
     if not isinstance(specs, dict):
@@ -1434,6 +1730,7 @@ def _build_especificacoes_recomendacao(
         inferred = merge_specs_from_product_title(categoria, nome_infer, {})
         inferred = _fill_marca_modelo_from_title(inferred, nome_infer, categoria)
         inferred = apply_title_precedence(categoria, nome_infer, inferred)
+        inferred = fill_specs_from_description(categoria, None, item.get("descricao"), inferred)
         inferred = _promote_wireless_to_conectividade(inferred)
         return filter_specs_for_recommendation(
             categoria,
@@ -1441,10 +1738,12 @@ def _build_especificacoes_recomendacao(
         )
 
     norm = normalize_specs(raw)
+    norm = _promote_store_labels(categoria, raw, norm)
     norm = filter_specs_by_category(categoria, norm)
     norm = merge_specs_from_product_title(categoria, nome_infer, norm)
     norm = apply_title_precedence(categoria, nome_infer, norm)
     norm = _fill_marca_modelo_from_title(norm, nome_infer, categoria)
+    norm = fill_specs_from_description(categoria, raw, item.get("descricao"), norm)
     norm = _promote_wireless_to_conectividade(norm)
     norm = filter_specs_for_recommendation(categoria, norm)
     norm = canonicalize_recommendation_specs(categoria, norm)
@@ -1476,6 +1775,9 @@ def normalize_product(item: dict):
     specs_rec = (
         _build_especificacoes_recomendacao(item, categoria, nome_limpo) if categoria else {}
     )
+    # Controle: loja muitas vezes não diz se é com/sem fio; mostra explícito em vez de travar a ficha.
+    if categoria == "controle" and _empty_spec_value(specs_rec.get("conectividade")):
+        specs_rec["conectividade"] = "Sem informação"
 
     payload = {
         "id": item.get("id"),

@@ -1,10 +1,12 @@
+import json
 import logging
 import re
 from typing import Optional
 from urllib.parse import unquote, urljoin
 
 from scraper.extractors.specs_parser import extract_specs
-from scraper.utils.helpers import clean_price, normalize_name, is_error_page_name
+from scraper.utils.helpers import clean_price, is_error_page_name, normalize_name
+from scraper.utils.normalizer import PARCELA_RE, _strip_parcelamento_do_texto
 
 
 def _safe_text(el):
@@ -17,29 +19,8 @@ def _safe_text(el):
 
 
 def _strip_parcelamento_prices(text: str) -> str:
-    """Remove trechos 'Nx de R$ …' / 'em até Nx de R$ …' do texto."""
-    if not text:
-        return ""
-    t = str(text).replace("\xa0", " ")
-    t = re.sub(
-        r"em\s+at[eé]\s*\d+\s*x\s*de\s*R\$\s*[\d\.]+,\d{2}",
-        " ",
-        t,
-        flags=re.IGNORECASE,
-    )
-    t = re.sub(
-        r"ou\s+\d+\s*x\s*de\s*R\$\s*[\d\.]+,\d{2}",
-        " ",
-        t,
-        flags=re.IGNORECASE,
-    )
-    t = re.sub(
-        r"\d+\s*x\s*de\s*R\$\s*[\d\.]+,\d{2}",
-        " ",
-        t,
-        flags=re.IGNORECASE,
-    )
-    return t
+    """Mesma regra de parcela do normalizador: qualquer Nx, com ou sem 'de'."""
+    return _strip_parcelamento_do_texto(text)
 
 
 def _looks_like_installment_pair(preco, preco_sem) -> bool:
@@ -104,20 +85,14 @@ def _parse_pichau_price_box(text: str):
     if m_total:
         total = clean_price(m_total.group(1))
 
-    # Remove linhas/trechos de tabela de parcelas ("1x de R$...", "12x de R$...")
+    # Linha que começa com parcela (qualquer Nx) não entra no preço.
     cleaned_lines = []
     for line in lowered.splitlines():
-        if re.search(r"^\s*\d+\s*x\s*de\s*r\$", line):
+        if PARCELA_RE.match(line.strip()):
             continue
         cleaned_lines.append(line)
     cleaned = " ".join(cleaned_lines)
-    cleaned = re.sub(r"\d+\s*x\s*de\s*r\$\s*[\d\.]+,\d{2}", " ", cleaned)
-    cleaned = re.sub(
-        r"em\s+at[eé]\s*\d+\s*x\s*de\s*r\$\s*[\d\.]+,\d{2}",
-        " ",
-        cleaned,
-        flags=re.I,
-    )
+    cleaned = _strip_parcelamento_prices(cleaned)
 
     vista = None
     m_vista = re.search(
@@ -185,9 +160,7 @@ def _first_clean_price_from_selectors(page_or_root, selectors: list[str], *, ski
                 ):
                     continue
                 txt = _safe_text(el) or ""
-                if skip_parcelado and re.search(r"\d+\s*x\s*de", txt, re.I):
-                    continue
-                val = clean_price(txt)
+                val = clean_price(_strip_parcelamento_prices(txt))
                 if val is not None:
                     return val
             except Exception:
@@ -195,14 +168,45 @@ def _first_clean_price_from_selectors(page_or_root, selectors: list[str], *, ski
     return None
 
 
+def _price_from_number_flow_data(raw) -> Optional[float]:
+    """
+    Kabum desenha o à vista num <number-flow-react data="{...value: 189.9}">.
+    O innerText da página não traz esse número — só o riscado e a parcela.
+    """
+    if not raw:
+        return None
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    value = payload.get("value")
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        value = clean_price(payload.get("valueAsString"))
+    if value is None or value <= 0:
+        return None
+    return value
+
+
 def _extract_kabum_detail_prices(page, selectors):
     """Kabum — preço atual + preço riscado (sem desconto), quando existir."""
     preco = None
     preco_sem_desconto = None
     try:
-        current_el = page.query_selector(selectors.get("detail_price"))
-        if current_el:
-            preco = clean_price(_safe_text(current_el))
+        for el in page.query_selector_all("number-flow-react") or []:
+            preco = _price_from_number_flow_data(el.get_attribute("data"))
+            if preco is not None:
+                break
+    except Exception:
+        pass
+    try:
+        if preco is None:
+            current_el = page.query_selector(selectors.get("detail_price"))
+            if current_el:
+                preco = clean_price(_safe_text(current_el))
     except Exception:
         pass
     try:
@@ -355,7 +359,7 @@ def _extract_generic_detail_prices(page, selectors):
         if price_sel:
             el = page.query_selector(price_sel)
             if el:
-                preco = clean_price(_safe_text(el))
+                preco = clean_price(_strip_parcelamento_prices(_safe_text(el) or ""))
     except Exception:
         pass
     try:
@@ -550,7 +554,9 @@ def extract_product_details(page, store_module):
         esgotado = False
 
     try:
-        if preco is None:
+        # Kabum: o à vista não está no texto da página. O menor R$ do body
+        # é de outro anúncio (relacionados), não deste produto.
+        if preco is None and store_name != "kabum":
             body_text = page.inner_text("body")
             p1, p2 = _extract_prices_from_html_text(body_text)
             preco = p1
@@ -576,4 +582,33 @@ def extract_product_details(page, store_module):
         "esgotado": esgotado,
         "imagem_url": imagem_url,
         "especificacoes": especificacoes,
+        "descricao": _extract_description(page, store_module),
     }
+
+
+def _extract_description(page, store_module) -> str:
+    """Texto livre do produto: bloco de descrição da loja ou, sem ele, JSON-LD Product.description."""
+    sel = (getattr(store_module, "PRODUCT_SELECTORS", {}) or {}).get("description")
+    if sel:
+        try:
+            el = page.query_selector(sel)
+            txt = (el.inner_text() or "").strip() if el else ""
+            if txt:
+                return txt[:20000]
+        except Exception:
+            pass
+    try:
+        scripts = page.eval_on_selector_all(
+            "script[type='application/ld+json']", "els => els.map(e => e.textContent || '')"
+        )
+    except Exception:
+        return ""
+    for raw in scripts:
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            continue
+        for obj in data if isinstance(data, list) else [data]:
+            if isinstance(obj, dict) and obj.get("@type") == "Product" and obj.get("description"):
+                return str(obj["description"])[:20000]
+    return ""

@@ -3,6 +3,7 @@
 from scraper.browser.browser import BrowserManager
 from scraper.browser.human_behavior import random_delay, random_mouse_move, random_scroll
 from scraper.browser.navigator import (
+    check_listing,
     is_page_unavailable,
     next_page,
     open_page,
@@ -15,6 +16,7 @@ __all__ = [
     "random_delay",
     "random_mouse_move",
     "random_scroll",
+    "check_listing",
     "is_page_unavailable",
     "next_page",
     "open_page",

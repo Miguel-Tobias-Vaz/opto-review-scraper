@@ -24,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional, Set
 
-from scraper.browser import BrowserManager, is_page_unavailable, next_page, open_page, scroll_page
+from scraper.browser import BrowserManager, check_listing, next_page, open_page, scroll_page
 from scraper.config.categories import CATEGORIES
 from scraper.config.settings import (
     DATA_DIR,
@@ -326,7 +326,7 @@ def run_inventory(
             progress(1)
             open_page(listing_page, url, tag=f"{store_name}_{category_name}_{mode_name}")
 
-            unavailable, reason = is_page_unavailable(listing_page)
+            unavailable, reason = check_listing(listing_page, url)
             if unavailable:
                 entry["erro"] = reason
                 log.error("Categoria %s indisponivel (%s)", category_name, reason)

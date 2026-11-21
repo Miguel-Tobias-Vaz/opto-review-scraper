@@ -29,12 +29,7 @@ export function InventoryPlan({ inventory, compact = false }: InventoryPlanProps
           <ClipboardList className="h-4 w-4" /> Plano de coleta
         </h3>
         <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
-          Nenhum inventário ainda. Rode o modo{" "}
-          <span className="font-semibold text-neutral-900 dark:text-white">
-            Inventário
-          </span>{" "}
-          para descobrir quantos produtos cada loja tem — leva cerca de 1 minuto
-          por loja e não abre páginas de produto.
+          Nenhum inventário ainda. O progresso conta cada categoria com o mesmo peso.
         </p>
       </div>
     );
@@ -134,7 +129,7 @@ export function InventoryPlan({ inventory, compact = false }: InventoryPlanProps
                     </div>
                     <div className="mt-0.5 h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-neutral-900">
                       <div
-                        className="h-1.5 rounded-full bg-white"
+                        className="h-1.5 rounded-full bg-brand-500"
                         style={{ width: `${((info.itens || 0) / maior) * 100}%` }}
                       />
                     </div>

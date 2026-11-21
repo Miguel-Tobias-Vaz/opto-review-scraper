@@ -22,6 +22,7 @@ def test_mark_missing_filters_by_category():
 
     with (
         patch("scraper.utils.supabase_client.is_configured", return_value=True),
+        patch("scraper.utils.supabase_client.is_opto_schema", return_value=False),
         patch("scraper.utils.supabase_client.requests.get", side_effect=[resp, empty]),
         patch(
             "scraper.utils.supabase_client.mark_links_unavailable",

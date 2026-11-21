@@ -1,15 +1,15 @@
-import { Package, Tag, Store, ClipboardList, TrendingUp, GitCompare } from "lucide-react";
+import { Package, Tag, Store, ClipboardList, TrendingUp, GitCompare, FileCheck } from "lucide-react";
 import type { Produto } from "../../lib/supabase";
 import type { StoreInventory } from "../../lib/scraperApi";
-import { STORE_LABELS, num } from "../../lib/format";
+import { STORE_LABELS, computeFichaCoverage, num, pct } from "../../lib/format";
 import { countMultiStoreGroups } from "./MultiStoreMatches";
 
 const CARD_COLORS = [
-  { bg: "bg-neutral-100 dark:bg-neutral-900", fg: "text-neutral-900 dark:text-white" },
-  { bg: "bg-neutral-100 dark:bg-neutral-900", fg: "text-neutral-700 dark:text-neutral-200" },
-  { bg: "bg-neutral-100 dark:bg-neutral-900", fg: "text-neutral-600 dark:text-neutral-300" },
-  { bg: "bg-neutral-100 dark:bg-neutral-900", fg: "text-neutral-800 dark:text-neutral-100" },
-  { bg: "bg-neutral-100 dark:bg-neutral-900", fg: "text-neutral-500 dark:text-neutral-400" },
+  { bg: "bg-brand-500/15", fg: "text-brand-400" },
+  { bg: "bg-brand-500/15", fg: "text-brand-400" },
+  { bg: "bg-brand-500/15", fg: "text-brand-400" },
+  { bg: "bg-brand-500/15", fg: "text-brand-400" },
+  { bg: "bg-brand-500/15", fg: "text-brand-400" },
 ];
 
 interface StatsCardsProps {
@@ -72,6 +72,21 @@ export function StatsCards({ rows, plan, onMultiStoreClick }: StatsCardsProps) {
     });
   }
 
+  const ficha = computeFichaCoverage(rows);
+  const fichaHint = Object.entries(ficha.byStore)
+    .sort()
+    .map(([loja, cell]) => `${STORE_LABELS[loja] || loja} ${pct(cell.complete, cell.total)}`)
+    .join(" · ");
+
+  cards.push({
+    label: "Ficha 100%",
+    value: rows.length ? `${num(ficha.complete)} / ${num(ficha.total)}` : "—",
+    hint: rows.length
+      ? `${pct(ficha.complete, ficha.total)}${fichaHint ? ` — ${fichaHint}` : ""}`
+      : null,
+    icon: FileCheck,
+  });
+
   cards.push({
     label: "Com desconto",
     value: num(comDesconto),
@@ -104,7 +119,7 @@ export function StatsCards({ rows, plan, onMultiStoreClick }: StatsCardsProps) {
             type={interactive ? "button" : undefined}
             onClick={card.onClick}
             className={`p-6 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 shadow-sm hover:shadow-md transition-shadow text-left ${
-              interactive ? "cursor-pointer focus:outline-none focus:ring-2 focus:ring-white" : ""
+              interactive ? "cursor-pointer focus:outline-none focus:ring-2 focus:ring-brand-500" : ""
             }`}
           >
             <div className="flex items-center justify-between mb-4">

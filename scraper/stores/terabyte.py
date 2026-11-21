@@ -14,6 +14,7 @@ PRODUCT_SELECTORS = {
     # PÁGINA DO PRODUTO
     "product_name": "h1",
     "product_image": "meta[property='og:image']",
+    "description": "[class*='descri' i]",
     "price": ".val-prod, .prod-new-val, .preco, .price, [data-testid*='price']",
     "old_price": ".val-old, .prod-old-val, .preco-old, .old-price, .price-old, [data-testid*='old']",
 
@@ -42,6 +43,8 @@ SPECS_EXTRACTION = {
         "ESPECIFICAÇÕES TÉCNICAS",
         "ESPECIFICAÇÕES",
         "Especificações",
+        "Ficha Técnica",
+        "Informações Técnicas",
     ],
     "accordion_selectors": [
         "button:has-text('ESPECIFICAÇÕES TÉCNICAS')",

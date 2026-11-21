@@ -64,7 +64,10 @@ def _load_categories() -> dict:
 
 CATEGORIES = _load_categories()
 
-_lock = threading.Lock()
+# RLock: _start/_runs_list já seguram o lock e chamam _spawn/_record_job_finished,
+# que por sua vez entram em _append_history (mesmo lock). Lock() comum deadlockava
+# o POST /start e todos os GET /status — o painel parecia "não iniciar".
+_lock = threading.RLock()
 _jobs: list[dict] = []
 
 
@@ -262,6 +265,8 @@ def _job_progress(job: dict) -> dict:
         "page": None,
         "scroll_pass": None,
         "collected": None,
+        "category_index": 0,
+        "category_total": len(planned),
     }
     if not planned:
         return info
@@ -291,6 +296,8 @@ def _job_progress(job: dict) -> dict:
     )
 
     idx = planned.index(category) if category in planned else 0
+    info["category_index"] = idx
+    info["category_total"] = len(planned)
     inv = _inventory_for(store) or {}
     inv_cats = inv.get("categorias") or {}
 
@@ -327,6 +334,64 @@ def _job_progress(job: dict) -> dict:
     return info
 
 
+_SKIP_LINE = re.compile(
+    r" \| INFO \| .*(?:UNCHANGED → skip|UNCHANGED -> skip|Ignorado \()"
+)
+_ERROR_LINE = re.compile(r" \| ERROR \| ")
+
+
+def _live_log_stats(path: Path) -> dict:
+    """Conta pulados e erros no log da execução (linhas com timestamp, sem duplicar)."""
+    summary = _parse_log_summary(path)
+    ignored = summary.get("ignored")
+    errors = summary.get("pdp_failures")
+    updated = summary.get("updated")
+    if ignored is not None and errors is not None:
+        return {"ignored": ignored, "errors": errors, "updated": updated}
+
+    skipped = 0
+    err = 0
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 1_048_576))
+            text = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return {
+            "ignored": ignored if ignored is not None else 0,
+            "errors": errors if errors is not None else 0,
+            "updated": updated if updated is not None else 0,
+        }
+
+    for line in text.splitlines():
+        if _SKIP_LINE.search(line):
+            skipped += 1
+        if _ERROR_LINE.search(line):
+            err += 1
+
+    return {
+        "ignored": ignored if ignored is not None else skipped,
+        "errors": errors if errors is not None else err,
+        "updated": updated if updated is not None else 0,
+    }
+
+
+_FICHA_OK_LINE = re.compile(r"FICHA_OK completos=(\d+)")
+
+
+def _complete_count(path: Path):
+    """Última contagem de fichas 100% impressa pelo scraper (None se ainda não houver)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 1_048_576))
+            hits = _FICHA_OK_LINE.findall(f.read().decode("utf-8", errors="replace"))
+    except OSError:
+        return None
+    return int(hits[-1]) if hits else None
+
+
 def _logs_tail(path: Path, max_lines: int = 30) -> list[str]:
     try:
         with open(path, "rb") as f:
@@ -340,6 +405,17 @@ def _logs_tail(path: Path, max_lines: int = 30) -> list[str]:
         return []
 
 
+_PATCH_LINE = re.compile(
+    r"\| INFO \| .*Opto patch listagem: (\d+) produtos"
+)
+_PROGRESS_LINE = re.compile(
+    r"PROGRESSO novos=(\d+) alterados=(\d+) listagem=(\d+) sem_mudanca=(\d+)"
+)
+_INCREMENTAL_LINE = re.compile(
+    r"Incremental:\s*novos=(\d+)\s*\|\s*alterados=(\d+)\s*\|\s*sem mudanca=(\d+)"
+)
+
+
 def _parse_log_summary(path: Path) -> dict:
     """Extrai Coletados/Ignorados/Esgotados do RESUMO no fim do log."""
     out = {
@@ -347,6 +423,7 @@ def _parse_log_summary(path: Path) -> dict:
         "ignored": None,
         "sold_out": None,
         "pdp_failures": None,
+        "updated": None,
         "by_category": {},
     }
     try:
@@ -365,6 +442,17 @@ def _parse_log_summary(path: Path) -> dict:
         out["sold_out"] = int(m.group(3))
         if m.group(4) is not None:
             out["pdp_failures"] = int(m.group(4))
+    progress = list(_PROGRESS_LINE.finditer(text))
+    if progress:
+        out["updated"] = int(progress[-1].group(2))
+    else:
+        inc = list(_INCREMENTAL_LINE.finditer(text))
+        if inc:
+            out["updated"] = int(inc[-1].group(2))
+        else:
+            patches = [int(n) for n in _PATCH_LINE.findall(text)]
+            if patches:
+                out["updated"] = sum(patches)
     m2 = re.search(r"Por categoria:\s*(.+)", text)
     if m2:
         cats = {}
@@ -638,8 +726,16 @@ def _refresh_job(job: dict) -> bool:
     return running
 
 
+def _awaiting_human_check(log_file) -> bool:
+    """Scraper parado na verificação da loja (última linha do log é o aviso de espera)."""
+    tail = _logs_tail(log_file, 3) if log_file else []
+    return any("Aguardando liberação" in ln or "VERIFICACAO HUMANA" in ln for ln in tail[-2:])
+
+
 def _job_message(job: dict, running: bool) -> str:
     if running:
+        if _awaiting_human_check(job.get("log_file")):
+            return "⚠ Verificação da loja: clique em “Confirme que é humano” na janela do navegador."
         return "Rodando."
     if job.get("stopped_by_user"):
         return "Interrompido pelo usuário."
@@ -753,6 +849,7 @@ def _status() -> dict:
         if not running and job.get("exit_code") == 0:
             percent = 100.0
         percents.append(percent)
+        live = _live_log_stats(job["log_file"])
 
         jobs_out.append(
             {
@@ -766,6 +863,12 @@ def _status() -> dict:
                 "page": progress["page"],
                 "scroll_pass": progress["scroll_pass"],
                 "collected": progress["collected"],
+                "complete": _complete_count(job["log_file"]),
+                "updated": live.get("updated"),
+                "ignored": live["ignored"],
+                "errors": live["errors"],
+                "category_index": progress.get("category_index") or 0,
+                "category_total": progress.get("category_total") or 0,
                 "started_at": job["started_at"].isoformat(),
                 "finished_at": (
                     job["finished_at"].isoformat() if job.get("finished_at") else None
@@ -962,6 +1065,7 @@ def _spawn(
     suffix: str,
     *,
     resume: bool = False,
+    only_complete: bool = False,
 ) -> dict:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
@@ -990,6 +1094,8 @@ def _spawn(
         cmd.append("--resume")
     if categories:
         cmd.extend(["--category", ",".join(categories)])
+    if only_complete:
+        cmd.append("--only-complete")
 
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
@@ -1078,6 +1184,7 @@ def _start(payload: dict) -> tuple[int, dict]:
 
     fresh = bool(payload.get("fresh", False))
     resume = bool(payload.get("resume", False))
+    only_complete = bool(payload.get("onlyComplete", False))
     if fresh and resume:
         return 400, {"ok": False, "message": "Use fresh ou resume, não os dois."}
 
@@ -1092,8 +1199,12 @@ def _start(payload: dict) -> tuple[int, dict]:
         if any(job["proc"].poll() is None for job in _jobs):
             return 409, {"ok": False, "message": "Já existe execução em andamento."}
 
-        # API reiniciada / job morto à força deixa Chromium preso no perfil.
-        orphans = _kill_orphan_profile_browsers()
+    # Fora do lock: PowerShell/Get-CimInstance pode levar dezenas de segundos.
+    orphans = _kill_orphan_profile_browsers()
+
+    with _lock:
+        if any(job["proc"].poll() is None for job in _jobs):
+            return 409, {"ok": False, "message": "Já existe execução em andamento."}
 
         new_jobs = []
         try:
@@ -1110,6 +1221,7 @@ def _start(payload: dict) -> tuple[int, dict]:
                         explicit_categories or None,
                         explicit_suffix,
                         resume=True,
+                        only_complete=only_complete,
                     )
                 )
             else:
@@ -1123,7 +1235,13 @@ def _start(payload: dict) -> tuple[int, dict]:
                         suffix = f"w{i + 1}" if store_workers > 1 else ""
                         new_jobs.append(
                             _spawn(
-                                store, mode, fresh, cats, suffix, resume=resume
+                                store,
+                                mode,
+                                fresh,
+                                cats,
+                                suffix,
+                                resume=resume,
+                                only_complete=only_complete,
                             )
                         )
         except OSError as e:
@@ -1207,7 +1325,7 @@ def _wipe_supabase(payload: dict) -> tuple[int, dict]:
     if not url or not key:
         return 500, {
             "ok": False,
-            "message": "Configure SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY em supabase/.env.",
+            "message": "Configure SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY em supabase/.env (se já estão lá, falta o python-dotenv: rode instalar.bat).",
         }
 
     import urllib.error
@@ -1257,8 +1375,8 @@ def _wipe_supabase(payload: dict) -> tuple[int, dict]:
     return 200, {"ok": True, "message": "Produtos/preços apagados no Supabase."}
 
 
-def _list_produtos() -> tuple[int, dict]:
-    """Lista anúncios via service_role (RLS do Opto bloqueia anon no browser)."""
+def _supabase_auth() -> tuple[str, str]:
+    """URL e service_role lidas de supabase/.env. Valores vazios se faltar config."""
     try:
         from dotenv import load_dotenv
     except ImportError:
@@ -1270,10 +1388,74 @@ def _list_produtos() -> tuple[int, dict]:
 
     url = (os.environ.get("SUPABASE_URL") or "").rstrip("/")
     key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or ""
+    return url, key
+
+
+def _db_status() -> dict:
+    """Ping leve em scraper_latest. Não baixa o catálogo."""
+    url, key = _supabase_auth()
+    if not url or not key:
+        return {
+            "ok": False,
+            "connected": False,
+            "total": None,
+            "message": "Configure SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY em supabase/.env (se já estão lá, falta o python-dotenv: rode instalar.bat).",
+        }
+
+    import urllib.error
+    import urllib.request
+
+    req = urllib.request.Request(
+        f"{url}/rest/v1/scraper_latest?select=id_latest&limit=1",
+        headers={
+            "apikey": key,
+            "Authorization": f"Bearer {key}",
+            "Prefer": "count=exact",
+            "Range": "0-0",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            cr = resp.headers.get("Content-Range") or ""
+            total = None
+            if "/" in cr and cr.split("/")[-1].isdigit():
+                total = int(cr.split("/")[-1])
+            label = (
+                f"Conectado · {total:,} produtos".replace(",", ".")
+                if total is not None
+                else "Conectado ao Supabase."
+            )
+            return {
+                "ok": True,
+                "connected": True,
+                "total": total,
+                "message": label,
+            }
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")[:180]
+        return {
+            "ok": False,
+            "connected": False,
+            "total": None,
+            "message": f"Supabase HTTP {e.code}: {body}",
+        }
+    except Exception as e:
+        return {
+            "ok": False,
+            "connected": False,
+            "total": None,
+            "message": f"Sem conexão com o Supabase: {e}",
+        }
+
+
+def _list_produtos() -> tuple[int, dict]:
+    """Lista anúncios via service_role (RLS do Opto bloqueia anon no browser)."""
+    url, key = _supabase_auth()
     if not url or not key:
         return 500, {
             "ok": False,
-            "message": "Configure SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY em supabase/.env.",
+            "message": "Configure SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY em supabase/.env (se já estão lá, falta o python-dotenv: rode instalar.bat).",
             "rows": [],
         }
 
@@ -1426,6 +1608,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/inventory":
             self._send_json(200, {"inventory": _all_inventories()})
             return
+        if path == "/api/db/status":
+            self._send_json(200, _db_status())
+            return
         if path == "/api/produtos":
             code, body = _list_produtos()
             self._send_json(code, body)
@@ -1465,7 +1650,9 @@ class Handler(BaseHTTPRequestHandler):
 
         rel = self.path.split("?")[0].lstrip("/") or "index.html"
         target = (DIST / rel).resolve()
-        if not str(target).startswith(str(DIST.resolve())) or not target.is_file():
+        if rel == "config.js" and (HERE / "public" / "config.js").is_file():
+            target = HERE / "public" / "config.js"  # editar config sem rebuild
+        elif not str(target).startswith(str(DIST.resolve())) or not target.is_file():
             target = DIST / "index.html"  # SPA fallback
 
         ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"

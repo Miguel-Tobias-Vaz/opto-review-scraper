@@ -301,7 +301,7 @@ export function LogsPage() {
                   {q.total}
                 </p>
                 <p className="text-xs text-gray-500 dark:text-neutral-500">
-                  produtos com ficha incompleta (fila heal)
+                  produtos sem ficha 100% (fila heal)
                 </p>
                 {(q.amostra || []).length > 0 && (
                   <ul className="mt-2 max-h-24 overflow-auto text-[11px] text-gray-600 dark:text-neutral-400 space-y-0.5">
@@ -344,7 +344,7 @@ export function LogsPage() {
             onClick={() => setStoreFilter(s)}
             className={`rounded-full px-3 py-1 text-xs font-medium border transition-colors ${
               storeFilter === s
-                ? "border-neutral-900 dark:border-white bg-neutral-900 text-white dark:bg-white dark:text-black"
+                ? "border-brand-500 bg-brand-500 text-white"
                 : "border-gray-200 dark:border-neutral-800 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-neutral-900"
             }`}
           >

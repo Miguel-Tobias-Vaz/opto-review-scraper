@@ -50,6 +50,12 @@ SPECS_EXTRACTION = {
     "merge_all_root_selectors": True,
     "min_keys_before_accordion": 6,
     "min_keys_after_open": 3,
+    "scroll_to_texts": [
+        "Especificações",
+        "Especificações Técnicas",
+        "Informações Técnicas",
+        "Ficha Técnica",
+    ],
     "wait_selectors": ["table tbody tr"],
     # Ordem: fallbacks genéricos primeiro; tabelas finas por último (merge sobrescreve chaves repetidas).
     "root_selectors": [

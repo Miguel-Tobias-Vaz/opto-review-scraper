@@ -11,6 +11,7 @@ PRODUCT_SELECTORS = {
     # PÁGINA DO PRODUTO
     "product_name": "h1",
     "product_image": "meta[property='og:image']",
+    "description": "#description",
     "detail_price": "h4.text-4xl.text-secondary-500.font-bold",
     "detail_old_price": "span.line-through",
 
@@ -31,16 +32,21 @@ SPECS_EXTRACTION = {
         "Informações Técnicas",
         "INFORMAÇÕES TÉCNICAS",
         "Informações técnicas",
+        "Ficha Técnica",
+        "Especificações",
     ],
     "accordion_selectors": [
         '[data-testid="technicalInfoSection"] button',
+        '#technicalInfoSection button',
         'button:has-text("Informações Técnicas")',
     ],
     "wait_selectors": [
         '[data-testid="technicalInfoSection"] [role="region"]',
+        '#technicalInfoSection',
     ],
     "root_selectors": [
         '[data-testid="technicalInfoSection"]',
+        '#technicalInfoSection',
     ],
 }
 

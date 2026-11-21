@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import Any, Dict
+from typing import Dict
 from urllib.parse import quote
 
 import requests
@@ -523,4 +523,87 @@ def mark_missing_unavailable_opto(
         scope,
         updated,
     )
+    return updated
+
+
+_LOJA_FROM_LABEL = {v.lower(): k for k, v in LOJA_LABEL.items()}
+
+
+def fetch_all_payloads_opto(
+    url: str, key: str, loja: str | None = None
+) -> list[dict]:
+    """Lista unique_key + payload de scraper_latest (paginado)."""
+    headers = {
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
+    }
+    out: list[dict] = []
+    page = 500
+    offset = 0
+    while True:
+        endpoint = (
+            f"{url}/rest/v1/scraper_latest"
+            f"?select=unique_key,nome_loja,url_produto,payload"
+        )
+        if loja:
+            endpoint += f"&nome_loja=eq.{quote(_label(loja))}"
+        endpoint += f"&limit={page}&offset={offset}"
+        resp = requests.get(endpoint, headers=headers, timeout=120)
+        if resp.status_code not in (200, 206):
+            raise RuntimeError(
+                f"Opto GET payloads scraper_latest {resp.status_code}: {resp.text[:300]}"
+            )
+        rows = resp.json() or []
+        if not rows:
+            break
+        for row in rows:
+            payload = row.get("payload")
+            if not isinstance(payload, dict):
+                continue
+            label = str(row.get("nome_loja") or "").strip().lower()
+            store = _LOJA_FROM_LABEL.get(label) or payload.get("loja")
+            out.append(
+                {
+                    "unique_key": row.get("unique_key"),
+                    "loja": store,
+                    "link": row.get("url_produto") or payload.get("link"),
+                    "payload": payload,
+                }
+            )
+        if len(rows) < page:
+            break
+        offset += page
+    logger.info("Opto payloads: %s linhas", len(out))
+    return out
+
+
+def patch_payloads_opto(url: str, key: str, items: list[dict], batch_size: int = 80) -> int:
+    """Atualiza só a coluna payload por unique_key. Não toca last_seen_at / nome_loja."""
+    _ = batch_size
+    if not items:
+        return 0
+    headers = {
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+        "Prefer": "return=minimal",
+    }
+    updated = 0
+    for row in items:
+        uk = row.get("unique_key")
+        payload = row.get("payload")
+        if not uk or not isinstance(payload, dict):
+            continue
+        resp = requests.patch(
+            f"{url}/rest/v1/scraper_latest?unique_key=eq.{quote(str(uk), safe='')}",
+            headers=headers,
+            json={"payload": payload},
+            timeout=60,
+        )
+        if resp.status_code not in (200, 204):
+            raise RuntimeError(
+                f"Opto PATCH payload {resp.status_code}: {resp.text[:400]}"
+            )
+        updated += 1
+    logger.info("Opto payloads atualizados: %s", updated)
     return updated

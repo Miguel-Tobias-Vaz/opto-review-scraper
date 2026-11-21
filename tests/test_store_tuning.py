@@ -2,15 +2,10 @@
 
 from __future__ import annotations
 
-import os
-
-import pytest
-
 
 def test_delay_range_kabum_faster_than_pichau(monkeypatch):
     monkeypatch.delenv("SCRAPER_CI", raising=False)
     # Reimporta settings limpo (módulo já pode estar cacheado com CI)
-    import importlib
     import scraper.config.settings as settings
 
     monkeypatch.setattr(settings, "_ci", False)
@@ -62,12 +57,12 @@ def test_human_delay_uses_store_context(monkeypatch):
 
 def test_server_caps_workers_for_pichau():
     """Garante constante alinhada com a API local."""
-    from pathlib import Path
     import importlib.util
+    from pathlib import Path
 
     path = Path(__file__).resolve().parents[1] / "local-viewer" / "server.py"
     spec = importlib.util.spec_from_file_location("opto_server_test", path)
-    mod = importlib.util.module_from_spec(spec)
+    importlib.util.module_from_spec(spec)
     # Evita executar o __main__ — só carrega constantes via exec parcial
     source = path.read_text(encoding="utf-8")
     # Extrai SINGLE_WORKER_STORES sem subir HTTP server

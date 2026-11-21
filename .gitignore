@@ -24,6 +24,7 @@ scraper/data/inventory_*.json
 scraper/data/analyst_*.json
 scraper/data/run_metrics_*.json
 scraper/data/incomplete_specs_*.json
+scraper/data/probe_specs_*.json
 scraper/data/checkpoints/*.json
 scraper/logs/*.log
 scraper/logs/debug/

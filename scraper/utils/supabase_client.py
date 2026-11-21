@@ -603,3 +603,94 @@ def count_products_by_store(*, timeout: float = 8.0) -> dict[str, int]:
                 total = 0
         counts[store] = total
     return counts
+
+
+def fetch_all_product_payloads(loja: str | None = None) -> list[dict]:
+    """Payloads atuais (Opto: scraper_latest; flat: tabela produtos)."""
+    if not is_configured():
+        raise RuntimeError(
+            "Supabase não configurado: SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY."
+        )
+    if is_opto_schema():
+        from scraper.utils.supabase_opto import fetch_all_payloads_opto
+
+        return fetch_all_payloads_opto(SUPABASE_URL, SUPABASE_KEY, loja)
+
+    out: list[dict] = []
+    page = 500
+    offset = 0
+    while True:
+        url = (
+            f"{SUPABASE_URL}/rest/v1/{TABLE}"
+            f"?select=id,loja,link,categoria,nome_limpo,nome_original,"
+            f"especificacoes_padronizadas,marca,modelo"
+            f"&limit={page}&offset={offset}"
+        )
+        if loja:
+            url += f"&loja=eq.{quote(str(loja).lower(), safe='')}"
+        resp = requests.get(url, headers=_headers(), timeout=120)
+        if resp.status_code not in (200, 206):
+            raise RuntimeError(f"GET {TABLE} {resp.status_code}: {resp.text[:300]}")
+        rows = resp.json() or []
+        if not rows:
+            break
+        for row in rows:
+            payload = dict(row)
+            out.append(
+                {
+                    "unique_key": row.get("id"),
+                    "loja": row.get("loja"),
+                    "link": row.get("link"),
+                    "payload": payload,
+                }
+            )
+        if len(rows) < page:
+            break
+        offset += page
+    return out
+
+
+def patch_product_payloads(updates: list[dict]) -> int:
+    """Grava só specs no payload (Opto) ou especificacoes_padronizadas (flat)."""
+    if not updates:
+        return 0
+    if not is_configured():
+        raise RuntimeError(
+            "Supabase não configurado: SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY."
+        )
+    if is_opto_schema():
+        from scraper.utils.supabase_opto import patch_payloads_opto
+
+        return patch_payloads_opto(SUPABASE_URL, SUPABASE_KEY, updates, BATCH_SIZE)
+
+    updated = 0
+    for row in updates:
+        payload = row.get("payload") or {}
+        loja = payload.get("loja") or row.get("loja")
+        link = payload.get("link") or row.get("link")
+        if not loja or not link:
+            continue
+        body = {
+            "especificacoes_padronizadas": payload.get("especificacoes_padronizadas"),
+        }
+        if payload.get("marca") is not None:
+            body["marca"] = payload["marca"]
+        if payload.get("modelo") is not None:
+            body["modelo"] = payload["modelo"]
+        url = (
+            f"{SUPABASE_URL}/rest/v1/{TABLE}"
+            f"?loja=eq.{quote(str(loja).lower(), safe='')}"
+            f"&link=eq.{quote(_normalize_product_link(link), safe='')}"
+        )
+        resp = requests.patch(
+            url,
+            headers=_headers(prefer="return=minimal"),
+            json=body,
+            timeout=60,
+        )
+        if resp.status_code not in (200, 204):
+            raise RuntimeError(
+                f"PATCH specs {resp.status_code}: {resp.text[:400]}"
+            )
+        updated += 1
+    return updated

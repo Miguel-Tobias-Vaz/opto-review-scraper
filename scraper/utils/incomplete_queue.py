@@ -25,13 +25,14 @@ def load_incomplete_links(store_name: str) -> set[str]:
     return set(load_incomplete_entries(store_name).keys())
 
 
-def load_incomplete_entries(store_name: str) -> dict[str, dict]:
-    """Mescla arquivo local + Supabase (se configurado)."""
+def load_incomplete_entries(store_name: str, *, local_only: bool = False) -> dict[str, dict]:
+    """Mescla arquivo local + Supabase (se configurado). local_only ignora o remoto."""
     local = _load_local(store_name)
+    if local_only:
+        return local
     remote = _fetch_remote(store_name)
-    merged = dict(local)
-    for key, meta in remote.items():
-        merged[key] = meta
+    merged = dict(remote)
+    merged.update(local)
     return merged
 
 
@@ -198,7 +199,14 @@ def clear_incomplete(store_name: str, link: str) -> None:
     logger.info("Quarentena specs: -%s (%s)", key, store_name)
 
 
-def sync_from_remote(store_name: str) -> int:
+def replace_local_queue(store_name: str, entries: dict[str, dict]) -> None:
+    """Substitui o arquivo local da quarentena (não mexe no remoto)."""
+    normalized = {
+        _normalize_product_link(k): v
+        for k, v in (entries or {}).items()
+        if _normalize_product_link(k)
+    }
+    _save_local(store_name, normalized)
     """Puxa Supabase → arquivo local (CI heal)."""
     remote = _fetch_remote(store_name)
     local = _load_local(store_name)
